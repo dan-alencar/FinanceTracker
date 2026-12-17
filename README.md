@@ -125,6 +125,8 @@ ft projecao --dias 60             # saldo previsto: recebimentos, fixos, faturas
 ft projecao --sem-variaveis       # só o que é certo (sem estimar o dia a dia)
 ft fatura                         # fatura atual → prevista → saldo antes e depois de pagar
 ft orcamento limite 3000          # limite do ciclo: fatura atual + recorrentes por transf. a pagar
+ft planejado criar IPVA 1200 -d 15/01/2027 -p detran   # gasto pontual previsto (entra na projeção)
+ft planejado                      # lista; feito ID / desfazer ID / rm ID
 ```
 
 ### Regras de categorização

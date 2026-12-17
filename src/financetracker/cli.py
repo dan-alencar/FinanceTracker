@@ -23,6 +23,7 @@ from . import (
     installments,
     investments,
     ledger,
+    planned,
     pluggy,
     projection,
     recurrences,
@@ -52,6 +53,10 @@ orcamento_app = typer.Typer(
     help="Limite mensal de gasto por categoria.", invoke_without_command=True
 )
 meta_app = typer.Typer(help="Metas de economia.")
+planejado_app = typer.Typer(
+    help="Gastos e entradas pontuais planejados (entram na projeção).",
+    invoke_without_command=True,
+)
 invest_app = typer.Typer(help="Investimentos: valor atual e rendimento.")
 backup_app = typer.Typer(
     help="Backups do banco (automáticos 1x/dia e antes de atualizar).",
@@ -67,6 +72,7 @@ app.add_typer(pluggy_app, name="pluggy")
 app.add_typer(recorrente_app, name="recorrente")
 app.add_typer(orcamento_app, name="orcamento")
 app.add_typer(meta_app, name="meta")
+app.add_typer(planejado_app, name="planejado")
 app.add_typer(invest_app, name="investimento")
 app.add_typer(backup_app, name="backup")
 app.add_typer(config_app, name="config")
@@ -92,6 +98,7 @@ def handle_errors(fn):
             importing.ImportError_,
             pluggy.PluggyError,
             recurrences.RecurrenceError,
+            planned.PlannedError,
             budget.BudgetError,
             goals.GoalError,
             investments.InvestmentError,
@@ -841,6 +848,11 @@ def _print_reconcile(r: ReconcileReport) -> None:
         console.print(f"[cyan]⇄[/] {r.transfers} transferência(s) entre contas vinculada(s){extra}")
     if r.recurrences:
         console.print(f"[magenta]↻[/] {r.recurrences} lançamento(s) ligados a recorrências")
+    for p in r.planned:
+        console.print(
+            f"[green]✔[/] planejado realizado: [bold]{p.description}[/] "
+            f"{_money(p.amount_cents)} [dim](errado? ft planejado desfazer {p.id})[/]"
+        )
     if r.ambiguous_transfers:
         console.print(
             f"[dim]{r.ambiguous_transfers} possível(is) transferência(s) ambígua(s): "
@@ -1392,7 +1404,10 @@ def _print_limit(lim: spending.CycleLimit) -> None:
             + " · ".join(f"{f.name} ≈ {format_brl(f.remaining_cents)}" for f in tops)
             + "[/]"
         )
-    console.print("  [dim]Pix e movimentações avulsas da conta não entram no limite[/]")
+    console.print(
+        f"  [dim]avulsos da conta no ciclo (fora do limite): saíram "
+        f"{format_brl(lim.sporadic_out_cents)} · entraram {format_brl(lim.sporadic_in_cents)}[/]"
+    )
 
 
 @orcamento_app.command("rm")
@@ -1907,3 +1922,125 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# --------------------------------------------------------------------------- planejados
+
+
+@planejado_app.callback()
+def planejado_default(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        planejado_ls(todos=False)
+
+
+@planejado_app.command("criar")
+@handle_errors
+def planejado_criar(
+    descricao: Annotated[str, typer.Argument(help="Ex.: IPVA, Viagem, Reembolso.")],
+    valor: Annotated[str, typer.Argument(help="1200 (gasto) ou +500 (entrada).")],
+    data: Annotated[str, typer.Option("--data", "-d", help="Quando: 15/01/2027.")],
+    conta: Annotated[
+        str | None, typer.Option("--conta", "-a", help="Conta ou cartão (padrão: conta padrão).")
+    ] = None,
+    categoria: Annotated[str | None, typer.Option("--categoria", "-c")] = None,
+    padrao: Annotated[
+        str | None,
+        typer.Option("--padrao", "-p", help="Trecho da descrição no extrato (ajuda a reconhecer)."),
+    ] = None,
+    tolerancia: Annotated[int, typer.Option("--tolerancia", help="Variação aceita, em %.")] = 15,
+) -> None:
+    """Cadastra um gasto/entrada pontual. Ex.: ft planejado criar IPVA 1200 -d 15/01/2027"""
+    conn = _conn()
+    category = ledger.find_category(conn, categoria) if categoria else None
+    p = planned.create(
+        conn,
+        description=descricao,
+        amount_cents=_signed_amount(valor, receita=False, category=category),
+        due=parse_date(data),
+        account=ledger.find_account(conn, conta) if conta else None,
+        category=category,
+        pattern=padrao,
+        tolerance_pct=tolerancia,
+    )
+    console.print(
+        f"[green]✔[/] planejado {p.id}: [bold]{p.description}[/] {_money(p.amount_cents)} "
+        f"em {format_date(p.due_date)}"
+    )
+    for done in planned.match(conn):
+        console.print(
+            f"  [dim]{done.description} já aconteceu: ligado ao lançamento {done.transaction_id}[/]"
+        )
+
+
+@planejado_app.command("ls")
+@handle_errors
+def planejado_ls(
+    todos: Annotated[bool, typer.Option("--todos", help="Inclui os já realizados.")] = False,
+) -> None:
+    """Lista os planejados (pendentes, por data)."""
+    conn = _conn()
+    items = planned.list_all(conn, include_done=todos)
+    if not items:
+        console.print("[dim]nada planejado; ex.: ft planejado criar IPVA 1200 -d 15/01/2027[/]")
+        return
+    accounts = {a.id: a.name for a in ledger.list_accounts(conn, include_archived=True)}
+    today = date.today()
+    table = Table(box=None, header_style="bold")
+    for col in ("id", "data", "descrição", "valor", "conta", "situação"):
+        table.add_column(col, justify="right" if col in ("id", "valor") else "left")
+    for p in items:
+        if p.done:
+            state = "[green]✔ realizado[/]" + (
+                f" [dim](lanç. {p.transaction_id})[/]" if p.transaction_id else ""
+            )
+        elif p.due_date < today:
+            state = "[yellow]atrasado[/]"
+        else:
+            state = f"em {(p.due_date - today).days} dia(s)"
+        table.add_row(
+            str(p.id),
+            format_date(p.due_date),
+            p.description,
+            _money(p.amount_cents),
+            accounts.get(p.account_id, "padrão"),
+            state,
+        )
+    console.print(table)
+    pending = [p for p in items if not p.done]
+    if pending:
+        console.print(
+            f"[dim]pendente: {_money(sum(p.amount_cents for p in pending))} "
+            "(entra na projeção; ft projecao)[/]"
+        )
+
+
+@planejado_app.command("feito")
+@handle_errors
+def planejado_feito(
+    planejado_id: int,
+    lancamento: Annotated[
+        int | None, typer.Option("--lancamento", "-l", help="ID do lançamento (ft ls).")
+    ] = None,
+) -> None:
+    """Marca como realizado (opcionalmente ligado a um lançamento)."""
+    conn = _conn()
+    p = planned.mark_done(conn, planejado_id, lancamento)
+    console.print(f"[green]✔[/] {p.description} realizado; saiu da projeção")
+
+
+@planejado_app.command("desfazer")
+@handle_errors
+def planejado_desfazer(planejado_id: int) -> None:
+    """Volta a pendente (ex.: foi ligado ao lançamento errado)."""
+    conn = _conn()
+    p = planned.undo(conn, planejado_id)
+    console.print(f"[green]✔[/] {p.description} voltou a pendente")
+
+
+@planejado_app.command("rm")
+@handle_errors
+def planejado_rm(planejado_id: int) -> None:
+    """Remove um planejado."""
+    conn = _conn()
+    p = planned.delete(conn, planejado_id)
+    console.print(f"[green]✔[/] planejado {p.description} removido")

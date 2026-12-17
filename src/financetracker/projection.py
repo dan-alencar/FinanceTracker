@@ -18,7 +18,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from . import installments, ledger, recurrences
+from . import installments, ledger, planned, recurrences
 from .dates import add_months
 
 LIQUID_KINDS = ("checking", "savings", "cash")
@@ -220,6 +220,23 @@ def project(
             events.append(Event(today, rec.amount_cents, label, "atrasada"))
         for d in dates:
             events.append(Event(d, rec.amount_cents, rec.description, "recorrencia"))
+
+    # planejados pendentes (atrasados caem hoje; no cartão, vão para a fatura)
+    for p in planned.list_all(conn):
+        acc = accounts.get(p.account_id) if p.account_id else None
+        if acc is not None and acc.kind not in LIQUID_KINDS and acc.kind != "credit_card":
+            continue
+        when = max(p.due_date, today)
+        if acc is not None and acc.kind == "credit_card":
+            if acc.closing_day and acc.due_day:
+                _, due = installments.bill_dates(acc.closing_day, acc.due_day, when)
+                card_extra[(acc.id, due)] += -p.amount_cents
+            continue
+        if when <= horizon:
+            label = p.description
+            if p.due_date < today:
+                label += f" (previsto para {p.due_date.strftime('%d/%m')})"
+            events.append(Event(when, p.amount_cents, label, "planejado"))
 
     # gastos variáveis (estimados pela mediana mensal recente)
     card_variable: dict[int, int] = {}
