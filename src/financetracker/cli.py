@@ -753,6 +753,7 @@ def sync(
                 )
     if report.reconcile:
         _print_reconcile(report.reconcile)
+    _announce_new_recurrences(conn)
     _consent_warnings(conn)
     if not report.ok:
         raise typer.Exit(1)
@@ -1032,26 +1033,37 @@ def recorrente_sugerir(
         str | None,
         typer.Option("--aceitar", help="Números das sugestões a cadastrar: 1,3,4 ou 'todas'."),
     ] = None,
+    ignorar: Annotated[
+        str | None,
+        typer.Option("--ignorar", help="Números das sugestões que não são recorrentes: 2,4."),
+    ] = None,
+    reexibir: Annotated[
+        bool, typer.Option("--reexibir", help="Volta a mostrar as sugestões ignoradas.")
+    ] = False,
 ) -> None:
     """Procura no histórico gastos e entradas que se repetem todo mês."""
     conn = _conn()
+    if reexibir:
+        n = recurrences.clear_ignored(conn)
+        console.print(f"[green]✔[/] {n} sugestão(ões) ignorada(s) voltam a aparecer")
     found = recurrences.suggest(conn)
     if not found:
         console.print("[dim]nenhum padrão mensal novo encontrado nos últimos 6 meses[/]")
         return
-    if aceitar:
-        if aceitar.strip().lower() == "todas":
-            picks = list(range(1, len(found) + 1))
-        else:
-            try:
-                picks = [int(x) for x in aceitar.replace(" ", "").split(",") if x]
-            except ValueError:
-                raise recurrences.RecurrenceError("use números separados por vírgula") from None
-        for n in picks:
-            if not 1 <= n <= len(found):
-                raise recurrences.RecurrenceError(f"sugestão {n} não existe")
-        for n in picks:
-            rec = recurrences.accept(conn, found[n - 1])
+    recurrences.mark_announced(conn, found)
+    if aceitar and ignorar:
+        raise recurrences.RecurrenceError("use --aceitar ou --ignorar, um de cada vez")
+    if aceitar or ignorar:
+        picks = _pick(aceitar or ignorar or "", len(found))
+        chosen = [found[n - 1] for n in picks]
+        if ignorar:
+            recurrences.ignore(conn, chosen)
+            for sug in chosen:
+                console.print(f"[dim]ignorada:[/] {sug.description} {_money(sug.amount_cents)}")
+            console.print("[dim]para desfazer: ft recorrente sugerir --reexibir[/]")
+            return
+        for sug in chosen:
+            rec = recurrences.accept(conn, sug)
             console.print(f"[green]✔[/] {rec.description} {_money(rec.amount_cents)} dia {rec.day}")
         return
     accounts = {a.id: a.name for a in ledger.list_accounts(conn, include_archived=True)}
@@ -1070,7 +1082,37 @@ def recorrente_sugerir(
             accounts.get(sug.account_id, "?"),
         )
     console.print(table)
-    console.print("[dim]cadastre com [bold]ft recorrente sugerir --aceitar 1,3[/] (ou 'todas')[/]")
+    console.print(
+        "[dim]cadastre com [bold]ft recorrente sugerir --aceitar 1,3[/] (ou 'todas'); "
+        "descarte com [bold]--ignorar 2[/][/]"
+    )
+
+
+def _pick(text: str, total: int) -> list[int]:
+    if text.strip().lower() == "todas":
+        return list(range(1, total + 1))
+    try:
+        picks = [int(x) for x in text.replace(" ", "").split(",") if x]
+    except ValueError:
+        raise recurrences.RecurrenceError("use números separados por vírgula") from None
+    for n in picks:
+        if not 1 <= n <= total:
+            raise recurrences.RecurrenceError(f"sugestão {n} não existe")
+    return picks
+
+
+def _announce_new_recurrences(conn: sqlite3.Connection) -> None:
+    """Depois do sync: avisa (uma vez) padrões mensais novos, sem cadastrar nada."""
+    fresh = recurrences.new_suggestions(conn)
+    if not fresh:
+        return
+    names = ", ".join(f"{s.description} ({_money(s.amount_cents)})" for s in fresh[:3])
+    more = f" e mais {len(fresh) - 3}" if len(fresh) > 3 else ""
+    console.print(
+        f"[magenta]↻[/] {len(fresh)} possível(is) recorrência(s) nova(s): {names}{more}"
+        " → [bold]ft recorrente sugerir[/]"
+    )
+    recurrences.mark_announced(conn, fresh)
 
 
 # --------------------------------------------------------------------------- M6

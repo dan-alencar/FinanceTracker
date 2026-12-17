@@ -576,6 +576,15 @@ class FinanceApp(App):
     def _sync_done(self, message: str, severity: str) -> None:
         self.syncing = False
         self.notify(message, severity=severity, timeout=8)
+        fresh = recurrences.new_suggestions(self.conn)
+        if fresh:
+            names = ", ".join(s.description for s in fresh[:3])
+            self.notify(
+                f"↻ {len(fresh)} possível(is) recorrência(s) nova(s): {names}. "
+                "Revise com ft recorrente sugerir.",
+                timeout=12,
+            )
+            recurrences.mark_announced(self.conn, fresh)
         self.refresh_all()
 
 

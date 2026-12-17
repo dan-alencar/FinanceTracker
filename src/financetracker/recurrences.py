@@ -8,6 +8,7 @@ está atrasado, e alimenta a projeção de fluxo de caixa.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import statistics
@@ -75,6 +76,11 @@ class Suggestion:
     account_id: int
     category_id: int | None
     start: date
+
+    @property
+    def key(self) -> str:
+        """Identidade estável do padrão (conta, texto, entrada/saída) para avisos e ignorados."""
+        return f"{self.account_id}:{'in' if self.amount_cents > 0 else 'out'}:{self.pattern}"
 
 
 def _row(r: sqlite3.Row) -> Recurrence:
@@ -323,6 +329,40 @@ def _recent_run(months: list[str], today: date) -> list[str]:
     return run
 
 
+IGNORED_KEY = "recorrencias_ignoradas"
+ANNOUNCED_KEY = "recorrencias_avisadas"
+
+
+def _key_set(conn: sqlite3.Connection, setting: str) -> set[str]:
+    raw = ledger.get_setting(conn, setting)
+    return set(json.loads(raw)) if raw else set()
+
+
+def _save_key_set(conn: sqlite3.Connection, setting: str, keys: set[str]) -> None:
+    ledger.set_setting(conn, setting, json.dumps(sorted(keys), ensure_ascii=False))
+
+
+def ignore(conn: sqlite3.Connection, suggestions: list[Suggestion]) -> None:
+    """Esconde sugestões para sempre (ex.: um Pix que se repetiu por acaso)."""
+    _save_key_set(conn, IGNORED_KEY, _key_set(conn, IGNORED_KEY) | {s.key for s in suggestions})
+
+
+def clear_ignored(conn: sqlite3.Connection) -> int:
+    n = len(_key_set(conn, IGNORED_KEY))
+    _save_key_set(conn, IGNORED_KEY, set())
+    return n
+
+
+def mark_announced(conn: sqlite3.Connection, suggestions: list[Suggestion]) -> None:
+    _save_key_set(conn, ANNOUNCED_KEY, _key_set(conn, ANNOUNCED_KEY) | {s.key for s in suggestions})
+
+
+def new_suggestions(conn: sqlite3.Connection, *, today: date | None = None) -> list[Suggestion]:
+    """Sugestões ainda não avisadas. Quem chama decide se marca como avisadas."""
+    announced = _key_set(conn, ANNOUNCED_KEY)
+    return [s for s in suggest(conn, today=today) if s.key not in announced]
+
+
 def suggest(conn: sqlite3.Connection, *, today: date | None = None) -> list[Suggestion]:
     """Procura no histórico dos últimos 6 meses lançamentos que se repetem todo mês com valor
     parecido (variação ≤ 15%) e ainda não viraram recorrência."""
@@ -344,6 +384,7 @@ def suggest(conn: sqlite3.Connection, *, today: date | None = None) -> list[Sugg
             groups[(r["account_id"], key, r["amount_cents"] > 0)].append(r)
 
     existing = [rec.pattern for rec in list_all(conn)]
+    ignored = _key_set(conn, IGNORED_KEY)
     out = []
     for (account_id, key, _), items in groups.items():
         by_month: dict[str, list[sqlite3.Row]] = defaultdict(list)
@@ -374,6 +415,7 @@ def suggest(conn: sqlite3.Connection, *, today: date | None = None) -> list[Sugg
                 category_id=max(set(cats), key=cats.count) if cats else None,
             )
         )
+    out = [s for s in out if s.key not in ignored]
     out.sort(key=lambda s: (-s.months, s.amount_cents))
     return out
 

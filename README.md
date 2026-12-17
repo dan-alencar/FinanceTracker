@@ -94,11 +94,13 @@ ft parcelas                                      # parcelas futuras já assumida
 ft faturas                                       # inclui as próximas faturas previstas
 ft recorrente sugerir                            # padrões mensais encontrados no histórico
 ft recorrente sugerir --aceitar 1,3
+ft recorrente sugerir --ignorar 4                # não é recorrente: não sugerir mais
 ft recorrente criar Aluguel 1500 --dia 5 -c moradia --padrao imobiliaria
 ft recorrente ls                                 # último pagamento, próximo vencimento, atrasos
 ```
 
-Depois de cada `ft sync` ou `ft importar`, a conciliação roda sozinha: o pagamento da fatura na
+Depois de cada `ft sync`, o app avisa (uma vez por padrão) quando aparece uma possível
+recorrência nova, sem cadastrar nada sozinho. Também depois de cada `ft sync` ou `ft importar`, a conciliação roda sozinha: o pagamento da fatura na
 conta corrente e o "pagamento recebido" no cartão viram uma transferência (⇄), não um gasto.
 
 ### Resumo, orçamento, metas, investimentos e projeção
