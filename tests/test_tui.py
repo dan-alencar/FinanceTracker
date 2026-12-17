@@ -174,6 +174,8 @@ def test_tui_side_panel_limit(db_file):
             await pilot.pause()
             panel = str(app.query_one("#balances").render()).replace("\xa0", " ")
             assert "R$ 57,90 de R$ 50,00" in panel and "passou" in panel and "116%" in panel
+            first = date.today().replace(day=1).strftime("%d/%m")
+            assert f"Limite {first}" in panel  # sem fechamento no cartão: mês do calendário
             assert app.query_one(Mascot).mood is Mood.WORRIED
 
     asyncio.run(scenario())

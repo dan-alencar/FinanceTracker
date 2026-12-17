@@ -424,8 +424,9 @@ def test_monthly_limit_and_card_overview(conn, accs):
     with pytest.raises(budget.BudgetError):
         budget.set_limit(conn, 0)
     budget.set_limit(conn, 100000)
-    lim = budget.monthly_limit(conn, "2026-12")
-    assert lim.spent_cents == budget.summary(conn, "2026-12").expense_cents
+    lim = budget.monthly_limit(conn, TODAY)
+    assert (lim.start, lim.end, lim.card_name) == (date(2026, 12, 3), date(2027, 1, 3), card.name)
+    assert lim.spent_cents == budget.summary_range(conn, lim.start, lim.end).expense_cents
     assert lim.remaining_cents == 100000 - lim.spent_cents
     budget.set_limit(conn, None)
     assert budget.get_limit(conn) is None
@@ -469,3 +470,24 @@ def test_open_bill_counts_posted_purchases(conn, accs):
     )
     f = next(f for f in installments.bill_forecasts(conn, today=TODAY) if f.account_id == card.id)
     assert f.posted_cents == 0
+
+
+def test_limit_follows_bill_cycle(conn, accs):
+    chk, card, _ = accs
+    conn.execute("UPDATE accounts SET closing_day = 3, due_day = 10 WHERE id = ?", (card.id,))
+    budget.set_limit(conn, 50000)
+    add(conn, card, date(2026, 12, 2), -11100, "Ciclo anterior", "lazer")  # fatura fechada
+    add(conn, card, date(2026, 12, 3), -20000, "Dia do fechamento", "lazer")  # ciclo novo
+    add(conn, chk, date(2026, 12, 20), -5000, "Pix na conta", "alimentação")  # conta também
+    add(conn, card, date(2027, 1, 3), -7777, "Próximo ciclo", "lazer")
+    lim = budget.monthly_limit(conn, TODAY)
+    assert (lim.start, lim.last_day) == (date(2026, 12, 3), date(2027, 1, 2))
+    assert lim.spent_cents == 25000
+    # no dia do fechamento já começa o ciclo seguinte
+    nxt = budget.monthly_limit(conn, date(2027, 1, 3))
+    assert (nxt.start, nxt.spent_cents) == (date(2027, 1, 3), 7777)
+    # sem cartão com fechamento: mês do calendário
+    conn.execute("UPDATE accounts SET closing_day = NULL WHERE id = ?", (card.id,))
+    cal = budget.monthly_limit(conn, TODAY)
+    assert (cal.start, cal.end, cal.card_name) == (date(2026, 12, 1), date(2027, 1, 1), None)
+    assert cal.spent_cents == 11100 + 20000 + 5000

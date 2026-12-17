@@ -315,8 +315,8 @@ class FinanceApp(App):
             text.append("Limite do mês\n", style="bold")
             text.append(_sep("defina: ft orcamento limite 3000"), style="dim")
         else:
-            month = date.today().strftime("%m/%Y")
-            text.append(_sep(f"Limite {month}") + "\n", style="bold")
+            cycle = f"{lim.start.strftime('%d/%m')} a {lim.last_day.strftime('%d/%m')}"
+            text.append(_sep(f"Limite {cycle}") + "\n", style="bold")
             pct = lim.used_pct
             color = "green" if pct < 80 else "yellow" if pct <= 100 else "red"
             bar_w = width - 6
