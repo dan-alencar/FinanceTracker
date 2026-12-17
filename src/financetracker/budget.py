@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
-from . import ledger
+from . import installments, ledger
 from .dates import add_months
 
 
@@ -118,6 +118,23 @@ def remove_budget(conn: sqlite3.Connection, category: ledger.Category, month: st
 
 def summary(conn: sqlite3.Connection, month: str) -> MonthSummary:
     start, end = month_bounds(month)
+    s = summary_range(conn, start, end, month=month)
+    limits = budgets_for(conn, month)
+    lines = {(ln.category_id, ln.kind): ln for ln in s.lines}
+    for cat_id, limit in limits.items():
+        key = (cat_id, "expense")
+        if key not in lines:
+            name = conn.execute("SELECT name FROM categories WHERE id = ?", (cat_id,)).fetchone()
+            lines[key] = CategoryLine(cat_id, name["name"] if name else "?", "expense", 0, 0)
+        lines[key].budget_cents = limit
+    s.lines = sorted(lines.values(), key=lambda ln: (ln.kind != "income", -ln.total_cents))
+    return s
+
+
+def summary_range(
+    conn: sqlite3.Connection, start: date, end: date, *, month: str = ""
+) -> MonthSummary:
+    """Receitas e despesas por categoria em [start, end), sem transferências."""
     rows = conn.execute(
         """SELECT t.category_id, COALESCE(c.name, 'Sem categoria') AS name,
                   COALESCE(c.kind, CASE WHEN t.amount_cents > 0 THEN 'income' ELSE 'expense' END)
@@ -141,13 +158,6 @@ def summary(conn: sqlite3.Connection, month: str) -> MonthSummary:
         # despesa: gasto positivo (estornos abatem); receita: entrada positiva
         line.total_cents += -r["total"] if r["kind"] == "expense" else r["total"]
         line.count += r["n"]
-    limits = budgets_for(conn, month)
-    for cat_id, limit in limits.items():
-        key = (cat_id, "expense")
-        if key not in lines:
-            name = conn.execute("SELECT name FROM categories WHERE id = ?", (cat_id,)).fetchone()
-            lines[key] = CategoryLine(cat_id, name["name"] if name else "?", "expense", 0, 0)
-        lines[key].budget_cents = limit
     s.lines = sorted(lines.values(), key=lambda ln: (ln.kind != "income", -ln.total_cents))
     s.income_cents = sum(ln.total_cents for ln in s.lines if ln.kind == "income")
     s.expense_cents = sum(ln.total_cents for ln in s.lines if ln.kind == "expense")
@@ -169,9 +179,15 @@ LIMIT_KEY = "limite_mensal"
 
 @dataclass(frozen=True)
 class MonthlyLimit:
-    month: str
+    start: date  # início do ciclo (dia do fechamento da fatura, ou dia 1)
+    end: date  # fim do ciclo, exclusivo (próximo fechamento, ou dia 1 do mês seguinte)
     limit_cents: int
-    spent_cents: int  # todas as despesas do mês (como no resumo), sem transferências
+    spent_cents: int  # todas as despesas do ciclo (cartão e contas), sem transferências
+    card_name: str | None = None  # cartão cujo fechamento define o ciclo
+
+    @property
+    def last_day(self) -> date:
+        return self.end - timedelta(days=1)
 
     @property
     def used_pct(self) -> float:
@@ -194,9 +210,25 @@ def set_limit(conn: sqlite3.Connection, cents: int | None) -> None:
     ledger.set_setting(conn, LIMIT_KEY, str(cents) if cents else "")
 
 
-def monthly_limit(conn: sqlite3.Connection, month: str | None = None) -> MonthlyLimit | None:
+def limit_cycle(conn: sqlite3.Connection, today: date) -> tuple[date, date, str | None]:
+    """Ciclo do limite: o da fatura aberta do cartão principal (fechamento a fechamento).
+    Sem cartão com dia de fechamento, cai no mês do calendário."""
+    card = conn.execute(
+        "SELECT name, closing_day, due_day FROM accounts WHERE kind = 'credit_card' "
+        "AND archived = 0 AND closing_day IS NOT NULL AND due_day IS NOT NULL ORDER BY id LIMIT 1"
+    ).fetchone()
+    if card is None:
+        start, end = month_bounds(today.strftime("%Y-%m"))
+        return start, end, None
+    closing, _ = installments.bill_dates(card["closing_day"], card["due_day"], today)
+    return add_months(closing, -1, day=card["closing_day"]), closing, card["name"]
+
+
+def monthly_limit(conn: sqlite3.Connection, today: date | None = None) -> MonthlyLimit | None:
+    """Gasto do ciclo da fatura atual contra o limite (compra no dia do fechamento já é do
+    ciclo novo, como na fatura)."""
     limit = get_limit(conn)
     if limit is None:
         return None
-    month = month or date.today().strftime("%Y-%m")
-    return MonthlyLimit(month, limit, summary(conn, month).expense_cents)
+    start, end, card = limit_cycle(conn, today or date.today())
+    return MonthlyLimit(start, end, limit, summary_range(conn, start, end).expense_cents, card)

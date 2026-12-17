@@ -1256,7 +1256,7 @@ def orcamento_limite(
     valor: Annotated[str | None, typer.Argument(help="Limite total de gasto por mês.")] = None,
     remover: Annotated[bool, typer.Option("--remover", help="Tira o limite.")] = False,
 ) -> None:
-    """Limite de gasto total do mês (todas as despesas, sem transferências)."""
+    """Limite de gasto por ciclo da fatura (fechamento a fechamento), com todas as despesas."""
     conn = _conn()
     if remover:
         budget.set_limit(conn, None)
@@ -1270,7 +1270,8 @@ def orcamento_limite(
         console.print("[dim]sem limite mensal; ex.: ft orcamento limite 3000[/]")
         return
     console.print(
-        f"{_month_label(lim.month)}: {format_brl(lim.spent_cents)} de "
+        f"ciclo {lim.start.strftime('%d/%m')} a {lim.last_day.strftime('%d/%m')}: "
+        f"{format_brl(lim.spent_cents)} de "
         f"{format_brl(lim.limit_cents)} {_bar(lim.used_pct)} {lim.used_pct:.0f}% · "
         + (
             f"resta {format_brl(lim.remaining_cents)}"
