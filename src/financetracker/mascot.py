@@ -239,5 +239,7 @@ COLORS = {
 
 
 def _over_monthly_limit(conn: sqlite3.Connection) -> int:
-    lim = budget.monthly_limit(conn)
+    from . import spending
+
+    lim = spending.compute(conn)
     return int(lim is not None and lim.remaining_cents < 0)

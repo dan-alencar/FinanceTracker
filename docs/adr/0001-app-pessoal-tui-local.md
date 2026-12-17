@@ -317,18 +317,24 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 - **Por cartão:** fatura atual (a aberta, que recebe as compras de hoje), fechada a pagar (se
   houver) e próximas faturas (parcelas e recorrências já assumidas). Só valores certos, via
   `projection.card_overview`.
-- **Limite do ciclo:** valor total definido em `ft orcamento limite`, guardado em `settings`.
+- **Limite do ciclo** (`spending.py`): valor definido em `ft orcamento limite`, guardado em
+  `settings`.
   - **Ciclo:** o da fatura aberta do cartão principal, de um fechamento ao outro; a compra no dia
     do fechamento já é do ciclo novo. Sem cartão com fechamento, vale o mês do calendário.
-  - **O que conta:** a fatura atual do cartão (exatamente o valor do painel e de `ft fatura`,
-    com as recorrências cobradas no cartão) mais as recorrências de gasto do ciclo pagas fora do
-    cartão. Pix avulsos, débitos da conta e transferências ficam fora.
-  - **Recorrências fora do cartão:** as que vencem no ciclo já entram reservadas no início.
-    Quando o pagamento é ligado a elas (vale pagamento até alguns dias antes do ciclo), a reserva
-    vira o valor real.
+  - **O que a barra mede:** a fatura atual sem os recorrentes (compras avulsas e parcelas) mais
+    os recorrentes do ciclo.
+  - **Recorrentes cíclicos:** cada recorrente de gasto (no cartão ou por transferência) entra uma
+    vez por ciclo pelo valor cadastrado, como um desconto automático da fatura. Não importa o dia
+    em que cai nem se já foi pago; a cobrança ligada a ele sai da parte "fatura" para não contar
+    duas vezes.
+  - **Fora do limite:** Pix e movimentações avulsas da conta (entradas e saídas), que serão
+    tratados como gastos planejados ou avulsos.
+  - **Previsão, só como referência:** para os gastos esporádicos do cartão, por categoria. Usa o
+    ciclo típico (mediana dos 3 anteriores) vezes a fração que, nesses ciclos, foi gasta do dia
+    de hoje em diante; é o ritmo real do ciclo, não uma reta. Sem histórico, usa os dias que
+    faltam. Mostra onde o ciclo deve fechar.
   - **Ajuste de recorrências:** `ft recorrente editar` muda padrão, conta, valor e tolerância e
-    refaz as ligações com o extrato. Mostra barra, quanto
-  resta ou quanto passou; passar do limite deixa o anão preocupado.
+    refaz as ligações com o extrato.
 - **Fatura aberta:** passa a somar também as compras já efetivadas no período (lançamento manual,
   OFX), não só as pendentes. Pagamentos de fatura ficam de fora, e um período cuja fatura o banco
   já informou não é somado de novo.

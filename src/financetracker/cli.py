@@ -27,6 +27,7 @@ from . import (
     projection,
     recurrences,
     rules,
+    spending,
     transfers,
 )
 from .config import db_path
@@ -1302,34 +1303,65 @@ def orcamento_limite(
     valor: Annotated[str | None, typer.Argument(help="Limite total de gasto por mês.")] = None,
     remover: Annotated[bool, typer.Option("--remover", help="Tira o limite.")] = False,
 ) -> None:
-    """Limite por ciclo da fatura: compras no cartão + gastos recorrentes (reservados)."""
+    """Limite do ciclo da fatura: fatura sem recorrentes + recorrentes (cartão e diretos)."""
     conn = _conn()
     if remover:
         budget.set_limit(conn, None)
-        console.print("[green]✔[/] limite mensal removido")
+        console.print("[green]✔[/] limite removido")
         return
     if valor:
         budget.set_limit(conn, abs(parse_brl(valor)))
-        console.print(f"[green]✔[/] limite mensal: {format_brl(abs(parse_brl(valor)))}")
-    lim = budget.monthly_limit(conn)
+        console.print(f"[green]✔[/] limite por ciclo: {format_brl(abs(parse_brl(valor)))}")
+    lim = spending.compute(conn)
     if lim is None:
-        console.print("[dim]sem limite mensal; ex.: ft orcamento limite 3000[/]")
+        console.print("[dim]sem limite; ex.: ft orcamento limite 3000[/]")
         return
+    _print_limit(lim)
+
+
+def _print_limit(lim: spending.CycleLimit) -> None:
+    color = "green" if lim.used_pct < 80 else "yellow" if lim.used_pct <= 100 else "red"
     console.print(
-        f"ciclo {lim.start.strftime('%d/%m')} a {lim.last_day.strftime('%d/%m')}: "
-        f"{format_brl(lim.spent_cents)} de "
-        f"{format_brl(lim.limit_cents)} {_bar(lim.used_pct)} {lim.used_pct:.0f}% · "
+        f"[bold]ciclo {lim.start.strftime('%d/%m')} a {lim.last_day.strftime('%d/%m')}[/]: "
+        f"{format_brl(lim.spent_cents)} de {format_brl(lim.limit_cents)} "
+        f"[{color}]{_bar(lim.used_pct)} {lim.used_pct:.0f}%[/] · "
         + (
             f"resta {format_brl(lim.remaining_cents)}"
             if lim.remaining_cents >= 0
             else f"[red]passou {format_brl(-lim.remaining_cents)}[/]"
         )
     )
-    console.print(
-        f"  [dim]fatura atual {format_brl(lim.card_cents)} · recorrentes pagas fora do cartão "
-        f"{format_brl(lim.recurring_paid_cents)} · a vencer no ciclo "
-        f"{format_brl(lim.recurring_reserved_cents)}[/]"
+    table = Table(box=None, show_header=False, padding=(0, 1))
+    table.add_column(justify="left")
+    table.add_column(justify="right")
+    table.add_column(justify="left")
+    table.add_row("  fatura atual sem recorrentes", format_brl(lim.bill_cents), "")
+    table.add_row(
+        "  recorrentes do ciclo",
+        format_brl(lim.recurring_cents),
+        f"[dim]cartão {format_brl(lim.recurring_card_cents)} · "
+        f"transferências {format_brl(lim.recurring_direct_cents)}[/]",
     )
+    for r in lim.recurring:
+        where = "cartão" if r.on_card else "transf."
+        table.add_row(
+            f"    [dim]{r.description}[/]", f"[dim]{format_brl(r.cents)}[/]", f"[dim]{where}[/]"
+        )
+    console.print(table)
+    if lim.forecast_cents:
+        console.print(
+            f"  [cyan]referência:[/] gastos esporádicos no cartão até "
+            f"{lim.last_day.strftime('%d/%m')} ≈ {format_brl(lim.forecast_cents)} → "
+            f"fecharia o ciclo em {format_brl(lim.projected_cents)} "
+            f"({lim.projected_pct:.0f}% do limite)"
+        )
+        tops = [f for f in lim.forecast if f.remaining_cents][:5]
+        console.print(
+            "    [dim]"
+            + " · ".join(f"{f.name} ≈ {format_brl(f.remaining_cents)}" for f in tops)
+            + "[/]"
+        )
+    console.print("  [dim]Pix e movimentações avulsas da conta não entram no limite[/]")
 
 
 @orcamento_app.command("rm")
