@@ -41,10 +41,12 @@ class BillForecast:
     installments: int = 0
     pending_cents: int = 0  # compras pendentes (fatura aberta)
     pending: int = 0
+    posted_cents: int = 0  # já efetivadas no período aberto (lançamento manual, OFX)
+    posted: int = 0
 
     @property
     def total_cents(self) -> int:
-        return self.installments_cents + self.pending_cents
+        return self.installments_cents + self.pending_cents + self.posted_cents
 
 
 def base_description(description: str) -> str:
@@ -152,6 +154,30 @@ def bill_forecasts(
             if b:
                 b.pending_cents += -r["amount_cents"]
                 b.pending += 1
+        if not card["closing_day"] or not card["due_day"]:
+            continue
+        # Efetivadas no período da fatura aberta. Pela Pluggy o Nubank deixa tudo pendente até
+        # fechar, mas lançamentos manuais e OFX entram efetivados. Pagamentos de fatura
+        # (entradas com transferência) são da fatura anterior; se o banco já informou esta
+        # fatura (card_bills), ela vale e não somamos de novo.
+        open_closing, _ = bill_dates(card["closing_day"], card["due_day"], today)
+        period_start = add_months(open_closing, -1)
+        reported = {
+            r[0]
+            for r in conn.execute(
+                "SELECT due_date FROM card_bills WHERE account_id = ?", (card["id"],)
+            )
+        }
+        for r in conn.execute(
+            "SELECT date, amount_cents FROM transactions WHERE account_id = ? "
+            "AND status = 'posted' AND date >= ? "
+            "AND NOT (amount_cents > 0 AND transfer_id IS NOT NULL)",
+            (card["id"], period_start.isoformat()),
+        ):
+            b = bucket(card, date.fromisoformat(r["date"]))
+            if b and b.due_date.isoformat() not in reported:
+                b.posted_cents += -r["amount_cents"]
+                b.posted += 1
     return sorted(forecasts.values(), key=lambda b: (b.due_date, b.account_id))
 
 

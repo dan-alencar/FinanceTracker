@@ -311,6 +311,19 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   antes e depois de pagar, com alerta se faltar dinheiro. Usa o mesmo cálculo da projeção
   (`projection.bill_outlook`).
 
+### Painel lateral da TUI
+- **Em conta:** só as contas líquidas (corrente, poupança, dinheiro). Patrimônio e investimentos
+  ficam fora do painel.
+- **Por cartão:** fatura atual (a aberta, que recebe as compras de hoje), fechada a pagar (se
+  houver) e próximas faturas (parcelas e recorrências já assumidas). Só valores certos, via
+  `projection.card_overview`.
+- **Limite do mês:** valor total definido em `ft orcamento limite`, guardado em `settings`. Conta
+  todas as despesas do mês do calendário, como o resumo, sem transferências. Mostra barra, quanto
+  resta ou quanto passou; passar do limite deixa o anão preocupado.
+- **Fatura aberta:** passa a somar também as compras já efetivadas no período (lançamento manual,
+  OFX), não só as pendentes. Pagamentos de fatura ficam de fora, e um período cuja fatura o banco
+  já informou não é somado de novo.
+
 ## Roadmap
 
 | Marco | Entrega |

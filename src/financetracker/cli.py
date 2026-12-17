@@ -812,15 +812,17 @@ def faturas(
         upcoming = [f for f in installments.bill_forecasts(conn) if f.account_id == card.id]
         if upcoming:
             console.print(
-                "  [bold]próximas faturas[/] [dim](compras pendentes + parcelas já assumidas)[/]"
+                "  [bold]próximas faturas[/] [dim](fatura aberta + parcelas já assumidas)[/]"
             )
             table = Table(box=None, header_style="bold")
-            for col in ("vencimento", "pendentes", "parcelas", "previsto"):
+            for col in ("vencimento", "compras", "parcelas", "previsto"):
                 table.add_column(col, justify="left" if col == "vencimento" else "right")
             for f in upcoming:
                 table.add_row(
                     format_date(f.due_date),
-                    format_brl(f.pending_cents) if f.pending else "[dim]—[/]",
+                    format_brl(f.pending_cents + f.posted_cents)
+                    if f.pending or f.posted
+                    else "[dim]—[/]",
                     f"{format_brl(f.installments_cents)} [dim]({f.installments})[/]"
                     if f.installments
                     else "[dim]—[/]",
@@ -1246,6 +1248,36 @@ def orcamento_definir(
     budget.set_budget(conn, category, abs(parse_brl(valor)), month)
     when = _month_label(month) if month else "todo mês"
     console.print(f"[green]✔[/] {category.name}: até {format_brl(abs(parse_brl(valor)))} ({when})")
+
+
+@orcamento_app.command("limite")
+@handle_errors
+def orcamento_limite(
+    valor: Annotated[str | None, typer.Argument(help="Limite total de gasto por mês.")] = None,
+    remover: Annotated[bool, typer.Option("--remover", help="Tira o limite.")] = False,
+) -> None:
+    """Limite de gasto total do mês (todas as despesas, sem transferências)."""
+    conn = _conn()
+    if remover:
+        budget.set_limit(conn, None)
+        console.print("[green]✔[/] limite mensal removido")
+        return
+    if valor:
+        budget.set_limit(conn, abs(parse_brl(valor)))
+        console.print(f"[green]✔[/] limite mensal: {format_brl(abs(parse_brl(valor)))}")
+    lim = budget.monthly_limit(conn)
+    if lim is None:
+        console.print("[dim]sem limite mensal; ex.: ft orcamento limite 3000[/]")
+        return
+    console.print(
+        f"{_month_label(lim.month)}: {format_brl(lim.spent_cents)} de "
+        f"{format_brl(lim.limit_cents)} {_bar(lim.used_pct)} {lim.used_pct:.0f}% · "
+        + (
+            f"resta {format_brl(lim.remaining_cents)}"
+            if lim.remaining_cents >= 0
+            else f"[red]passou {format_brl(-lim.remaining_cents)}[/]"
+        )
+    )
 
 
 @orcamento_app.command("rm")

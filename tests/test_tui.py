@@ -69,8 +69,11 @@ def test_tui_dashboard_and_categorize(db_file):
         app = FinanceApp(db_file, animate=False, auto_sync=False)
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.pause()
-            balances = str(app.query_one("#balances").render())
-            assert "Nubank" in balances and "Patrimônio" in balances
+            balances = str(app.query_one("#balances").render()).replace("\xa0", " ")
+            assert "Em conta" in balances and "Nubank" in balances
+            assert "Patrimônio" not in balances
+            assert "fatura atual" in balances and "próximas faturas" in balances
+            assert "ft orcamento limite" in balances
             uncat = app.query_one("#table-uncat")
             assert uncat.row_count == 2
             assert app.query_one(Mascot).mood is Mood.NEUTRAL
@@ -155,3 +158,22 @@ def test_overdue_recurrence_worries_the_dwarf(conn):
     snap = snapshot(conn, today=date(2026, 12, 17))
     assert snap.overdue_recurrences == 1
     assert mood_for(snap) is Mood.WORRIED
+
+
+def test_tui_side_panel_limit(db_file):
+    from financetracker import budget
+
+    _seed(db_file)
+    conn = connect(db_file)
+    budget.set_limit(conn, 5000)  # R$ 50: gasto de 57,90 passa do limite
+    conn.close()
+
+    async def scenario():
+        app = FinanceApp(db_file, animate=False, auto_sync=False)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            panel = str(app.query_one("#balances").render()).replace("\xa0", " ")
+            assert "R$ 57,90 de R$ 50,00" in panel and "passou" in panel and "116%" in panel
+            assert app.query_one(Mascot).mood is Mood.WORRIED
+
+    asyncio.run(scenario())
