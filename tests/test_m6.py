@@ -353,14 +353,17 @@ def test_projection_includes_variable_spending(conn, accs):
     assert est.card_variable_monthly[card.id] == 90000
     bill_certain = next(e for e in certain.events if e.kind == "fatura")
     bill_est = next(e for e in est.events if e.kind == "fatura")
-    # fatura de 10/01: aberta até o fechamento em 03/01 (17/12..02/01 = 17 dias de cartão)
+    # fatura de 10/01: fecha em 03/01; estima de amanhã (18/12) a 02/01 = 16 dias, porque
+    # as compras de hoje já estão na fatura (sem contagem dupla)
     assert bill_certain.amount_cents == -40000 and bill_certain.estimated_cents == 0
-    assert bill_est.estimated_cents == 17 * round(90000 / 30.44)
+    assert bill_est.estimated_cents == 16 * round(90000 / 30.44)
     assert bill_est.amount_cents == -(40000 + bill_est.estimated_cents)
     # o saldo desce 10,00 por dia a partir de amanhã
     assert est.balances[1][1] == certain.balances[1][1] - 1000
     diff = certain.closing_cents - est.closing_cents
     assert diff == 30 * 1000 + bill_est.estimated_cents
+    # conta e cartão começam a estimar no mesmo dia (amanhã)
+    assert est.balances[0][1] == certain.balances[0][1]
 
 
 def test_bill_outlook(conn, accs):

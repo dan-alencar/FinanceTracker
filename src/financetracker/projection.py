@@ -143,7 +143,7 @@ def card_bills(
             due = add_months(today.replace(day=1), 1, day=card.due_day)
         due_amounts[due] += -balance_cents
     if variable_daily_cents and card.closing_day and card.due_day:
-        d = today
+        d = today + timedelta(days=1)  # hoje já está nas compras reais (como nas contas)
         while d <= horizon:
             _, due = installments.bill_dates(card.closing_day, card.due_day, d)
             if due <= horizon:
