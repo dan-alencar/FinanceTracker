@@ -1,40 +1,40 @@
-# Dwarven Guild (Finance Tracker MVP)
+# FinanceTracker
 
-Prototype for the “Dwarven Guild” gamified personal finance app.
+Ferramenta de organização financeira **pessoal** (uso individual).
 
-## Structure
+O projeto nasceu como um CLI em Python, virou o protótipo de SaaS gamificado
+"Dwarven Guild" e agora volta ao foco de uso pessoal. O mapeamento completo de
+features, requisitos e componentes está em [`docs/MAPEAMENTO.md`](docs/MAPEAMENTO.md).
 
-- `frontend/` — React + Vite UI with Zustand + TanStack Query.
-- `backend/` — Express REST API integrating Supabase.
-- `docs/` — Supabase schema draft.
+## Estrutura
 
-## Quick start
+- `frontend/`: React + Vite (React Router, Zustand, TanStack Query, i18next).
+- `backend/`: API REST em Express sobre o Supabase.
+- `docs/`: schema do Supabase e documentação do projeto.
 
-### Frontend
+## Rodando localmente
 
 ```bash
+# backend
+cd backend
+cp .env.example .env   # preencha com as chaves do seu projeto Supabase
+npm install
+npm run dev            # http://localhost:4000
+
+# frontend (outro terminal)
 cd frontend
 cp .env.example .env
 npm install
-npm run dev
+npm run dev            # http://localhost:5173
 ```
 
-### Backend
+Sem as variáveis do Supabase no `frontend/.env`, o app roda em **modo demo**,
+guardando os dados no `localStorage` do navegador.
 
-```bash
-cd backend
-cp .env.example .env
-npm install
-npm run dev
-```
+O schema do banco está em `docs/supabase_schema.sql` (veja as ressalvas em
+`docs/MAPEAMENTO.md`, seção 6).
 
-The backend expects `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, and `SUPABASE_ANON_KEY` in the `.env`.
+## Histórico
 
-### Supabase configuration
-
-Fill in the Supabase values in both `frontend/.env` and `backend/.env`:
-
-- Frontend: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`
-- Backend: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_ANON_KEY`
-
-With these set, email/password auth will use Supabase instead of the demo fallback.
+- Versão CLI em Python (SQLite): preservada no histórico do git (commit `d19d9c3`).
+- Documentos originais do conceito (PDF/LaTeX): tag `archive/develop`.

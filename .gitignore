@@ -1,0 +1,21 @@
+# Dependências e builds
+node_modules/
+dist/
+build/
+coverage/
+
+# Segredos e ambiente local
+.env
+.env.*
+!.env.example
+
+# IDEs e SO
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
