@@ -152,7 +152,7 @@ O script `poc/pluggy_poc.py` responde, com os dados reais:
 | Marco | Entrega |
 |---|---|
 | **M0** | PoC Pluggy + este ADR revisado com os resultados |
-| **M1** | Reset da `main`; projeto `uv`; núcleo (dinheiro, modelos), SQLite + migrações; CLI `ft add/ls/saldo`; testes |
+| **M1** ✅ | Reset da `main`; projeto `uv`; núcleo (dinheiro, modelos), SQLite + migrações; CLI `ft add/ls/saldo`; testes |
 | **M2** | Categorias e regras; importação OFX/CSV com deduplicação |
 | **M3** | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
 | **M4** | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
