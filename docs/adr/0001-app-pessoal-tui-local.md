@@ -327,6 +327,11 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
     vez por ciclo pelo valor cadastrado, como um desconto automático da fatura. Não importa o dia
     em que cai nem se já foi pago; a cobrança ligada a ele sai da parte "fatura" para não contar
     duas vezes.
+  - **Pago / a pagar no ciclo:** um recorrente está pago se há cobrança ligada a ele dentro do
+    ciclo ou poucos dias antes da sua ocorrência (quem paga adiantado). Pago conta pelo valor
+    que saiu; a pagar, pelo valor cadastrado. `ft recorrente marcar ID [--a-pagar|--auto]`
+    corrige à mão, só para o ciclo atual: um Pix do começo do ciclo que era do mês anterior, ou
+    um pagamento em dinheiro sem lançamento.
   - **Fora do limite:** Pix e movimentações avulsas da conta (entradas e saídas), que serão
     tratados como gastos planejados ou avulsos.
   - **Previsão, só como referência:** para os gastos esporádicos do cartão, por categoria. Usa o

@@ -152,3 +152,50 @@ def test_forecast_ignores_recurring_installments_and_account(conn, accs):
 def test_no_limit(conn, accs):
     budget.set_limit(conn, None)
     assert spending.compute(conn, TODAY) is None
+
+
+def test_paid_status_and_manual_marks(conn, accs):
+    chk, card = accs
+    psiq = rec(conn, "Psiquiatra", -45000, 3, chk)
+    unimed = rec(conn, "Unimed", -61588, 10, chk)
+    tim = rec(conn, "Tim", -9698, 26, card)
+    cabelo = rec(conn, "Cabelo", -11000, 10, chk)
+    psico = rec(conn, "Psicóloga", -80000, 5, chk)
+    add(conn, chk, date(2026, 11, 30), -45000, "Pix psiquiatra", recurrence_id=psiq.id)
+    add(conn, card, date(2026, 11, 26), -9698, "Tim nov", recurrence_id=tim.id, status="posted")
+    add(conn, chk, date(2026, 12, 7), -61588, "Pix Unimed", recurrence_id=unimed.id)
+    add(conn, chk, date(2026, 12, 7), -60000, "Pix psicóloga", recurrence_id=psico.id)
+    items = {r.description: r for r in spending.compute(conn, TODAY).recurring}
+    assert items["Psiquiatra"].paid  # pago adiantado, perto do dia 3
+    assert not items["Tim"].paid  # a de 26/11 é do ciclo anterior
+    assert items["Psicóloga"].paid and items["Psicóloga"].cents == 60000  # vale o que saiu
+    assert not items["Cabelo"].paid and items["Cabelo"].cents == 11000
+    # correções à mão, só para este ciclo
+    spending.mark(conn, [unimed.id], False, today=TODAY)
+    spending.mark(conn, [cabelo.id], True, today=TODAY)
+    lim = spending.compute(conn, TODAY)
+    items = {r.description: r for r in lim.recurring}
+    assert not items["Unimed"].paid and items["Unimed"].manual
+    assert items["Cabelo"].paid and items["Cabelo"].cents == 11000  # sem lançamento: cadastrado
+    assert lim.recurring_open_cents == 61588 + 9698
+    nxt = {r.description: r for r in spending.compute(conn, date(2027, 1, 20)).recurring}
+    assert not nxt["Cabelo"].manual  # o ciclo seguinte volta ao automático
+    spending.mark(conn, [unimed.id], None, today=TODAY)
+    assert {r.description: r for r in spending.compute(conn, TODAY).recurring}["Unimed"].paid
+    with pytest.raises(recurrences.RecurrenceError):
+        spending.mark(conn, [999], True, today=TODAY)
+
+
+def test_cli_marcar(db_file):
+    from typer.testing import CliRunner
+
+    from financetracker.cli import app
+
+    runner = CliRunner()
+    runner.invoke(app, ["conta", "criar", "Nubank", "--tipo", "corrente"])
+    runner.invoke(app, ["recorrente", "criar", "Cabelo", "110", "--dia", "10", "-a", "nubank"])
+    runner.invoke(app, ["orcamento", "limite", "3000"])
+    r = runner.invoke(app, ["recorrente", "marcar", "1"])
+    assert r.exit_code == 0 and "paga no ciclo" in r.output
+    r = runner.invoke(app, ["orcamento", "limite"])
+    assert "✔ pago" in r.output and "(manual)" in r.output

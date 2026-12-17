@@ -1036,6 +1036,30 @@ def recorrente_editar(
     )
 
 
+@recorrente_app.command("marcar")
+@handle_errors
+def recorrente_marcar(
+    ids: Annotated[list[int], typer.Argument(help="Números das recorrências (ft recorrente ls).")],
+    pendente: Annotated[
+        bool, typer.Option("--a-pagar", help="Marca como ainda não paga neste ciclo.")
+    ] = False,
+    auto: Annotated[bool, typer.Option("--auto", help="Volta a decidir pelo extrato.")] = False,
+) -> None:
+    """Corrige se uma recorrência já foi paga no ciclo atual da fatura (só neste ciclo).
+
+    Ex.: ft recorrente marcar 7          (paga, mesmo sem lançamento: dinheiro, por exemplo)
+         ft recorrente marcar 6 --a-pagar (o Pix do começo do ciclo era do mês anterior)"""
+    conn = _conn()
+    status = None if auto else not pendente
+    start, end = spending.mark(conn, ids, status)
+    label = "automático" if status is None else "paga" if status else "a pagar"
+    names = ", ".join(recurrences.get(conn, i).description for i in ids)
+    console.print(
+        f"[green]✔[/] {names}: {label} no ciclo "
+        f"{start.strftime('%d/%m')} a {(end - timedelta(days=1)).strftime('%d/%m')}"
+    )
+
+
 @recorrente_app.command("ls")
 @handle_errors
 def recorrente_ls() -> None:
@@ -1340,12 +1364,16 @@ def _print_limit(lim: spending.CycleLimit) -> None:
         "  recorrentes do ciclo",
         format_brl(lim.recurring_cents),
         f"[dim]cartão {format_brl(lim.recurring_card_cents)} · "
-        f"transferências {format_brl(lim.recurring_direct_cents)}[/]",
+        f"transferências {format_brl(lim.recurring_direct_cents)} · "
+        f"a pagar {format_brl(lim.recurring_open_cents)}[/]",
     )
     for r in lim.recurring:
         where = "cartão" if r.on_card else "transf."
+        state = "[green]✔ pago[/]" if r.paid else "[yellow]a pagar[/]"
         table.add_row(
-            f"    [dim]{r.description}[/]", f"[dim]{format_brl(r.cents)}[/]", f"[dim]{where}[/]"
+            f"    [dim]{r.rec_id:>2}[/] {r.description}",
+            f"[dim]{format_brl(r.cents)}[/]",
+            f"{state} [dim]{where}{' (manual)' if r.manual else ''}[/]",
         )
     console.print(table)
     if lim.forecast_cents:

@@ -346,6 +346,13 @@ class FinanceApp(App):
                 style="dim",
                 money=Text(format_brl(lim.recurring_cents), "dim"),
             )
+            if lim.recurring_open_cents:
+                row(
+                    "    a pagar",
+                    0,
+                    style="dim",
+                    money=Text(format_brl(lim.recurring_open_cents), "yellow"),
+                )
             if lim.remaining_cents >= 0:
                 row("resta", lim.remaining_cents)
             else:
