@@ -14,13 +14,14 @@ referência: não entram na barra.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from . import budget, installments, recurrences
+from . import budget, installments, ledger, recurrences
 from .budget import month_bounds
 from .dates import add_months
 
@@ -30,8 +31,11 @@ HISTORY_CYCLES = 3
 @dataclass(frozen=True)
 class RecurringItem:
     description: str
-    cents: int  # valor no ciclo (positivo)
+    cents: int  # valor no ciclo (positivo): o pago, se já pago; senão o cadastrado
     on_card: bool
+    paid: bool = False
+    rec_id: int = 0
+    manual: bool = False  # status definido à mão neste ciclo
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,10 @@ class CycleLimit:
     @property
     def recurring_cents(self) -> int:
         return sum(r.cents for r in self.recurring)
+
+    @property
+    def recurring_open_cents(self) -> int:
+        return sum(r.cents for r in self.recurring if not r.paid)
 
     @property
     def spent_cents(self) -> int:
@@ -128,8 +136,55 @@ def _bill_without_recurring(conn: sqlite3.Connection, today: date) -> int:
     return max(0, total)
 
 
+def _overrides_key(start: date) -> str:
+    return f"recorrencias_ciclo_{start.isoformat()}"
+
+
+def overrides(conn: sqlite3.Connection, start: date) -> dict[int, bool]:
+    raw = ledger.get_setting(conn, _overrides_key(start))
+    return {int(k): v for k, v in json.loads(raw).items()} if raw else {}
+
+
+def mark(
+    conn: sqlite3.Connection, rec_ids: list[int], paid: bool | None, *, today: date | None = None
+) -> tuple[date, date]:
+    """Corrige à mão o status (pago/a pagar) de recorrentes no ciclo atual; None volta ao
+    automático. Vale só para este ciclo."""
+    start, end, _ = cycle(conn, today or date.today())
+    for rec_id in rec_ids:
+        recurrences.get(conn, rec_id)  # valida
+    current = overrides(conn, start)
+    for rec_id in rec_ids:
+        if paid is None:
+            current.pop(rec_id, None)
+        else:
+            current[rec_id] = paid
+    ledger.set_setting(
+        conn, _overrides_key(start), json.dumps({str(k): v for k, v in current.items()})
+    )
+    return start, end
+
+
+def _payment(
+    conn: sqlite3.Connection, rec: recurrences.Recurrence, start: date, end: date
+) -> int | None:
+    """Valor pago no ciclo: cobranças ligadas à recorrência dentro do ciclo ou, para quem
+    paga adiantado, até alguns dias antes da ocorrência que cai no ciclo (ex.: 30/11 para o
+    dia 3). Uma cobrança do mês anterior longe da data (Tim em 26/11) não conta."""
+    window = timedelta(days=recurrences.MATCH_WINDOW_DAYS[rec.frequency])
+    occ = recurrences.occurrences(rec, start, end - timedelta(days=1))
+    first = min([start, *(d - window for d in occ)])
+    r = conn.execute(
+        "SELECT SUM(-amount_cents), COUNT(*) FROM transactions WHERE recurrence_id = ? "
+        "AND status IN ('posted', 'pending') AND date >= ? AND date < ?",
+        (rec.id, first.isoformat(), end.isoformat()),
+    ).fetchone()
+    return r[0] if r[1] else None
+
+
 def _recurring_items(conn: sqlite3.Connection, start: date, end: date) -> list[RecurringItem]:
     kinds = {r[0]: r[1] for r in conn.execute("SELECT id, kind FROM accounts")}
+    manual = overrides(conn, start)
     items = []
     for rec in recurrences.list_all(conn):
         if rec.amount_cents >= 0:
@@ -142,7 +197,16 @@ def _recurring_items(conn: sqlite3.Connection, start: date, end: date) -> list[R
             times = len(recurrences.occurrences(rec, start, end - timedelta(days=1)))
         if times:
             on_card = kinds.get(rec.account_id) == "credit_card"
-            items.append(RecurringItem(rec.description, -rec.amount_cents * times, on_card))
+            expected = -rec.amount_cents * times
+            paid_cents = _payment(conn, rec, start, end)
+            paid = manual.get(rec.id, paid_cents is not None)
+            # pago: vale o que saiu (se houver cobrança ligada); a pagar: o valor cadastrado
+            cents = paid_cents if paid and paid_cents else expected
+            items.append(
+                RecurringItem(
+                    rec.description, cents, on_card, paid, rec.id, manual=rec.id in manual
+                )
+            )
     items.sort(key=lambda r: -r.cents)
     return items
 
