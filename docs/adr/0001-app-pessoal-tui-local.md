@@ -302,7 +302,7 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   que não é recorrência cadastrada, parcela ou transferência; estornos abatem. A mediana ignora
   um mês atípico.
   - **Na projeção:** o variável das contas líquidas sai dia a dia a partir de amanhã. O do cartão
-    entra em cada fatura, proporcional aos dias ainda abertos até o fechamento, e a parte
+    entra em cada fatura, proporcional aos dias ainda abertos até o fechamento a partir de amanhã (as compras de hoje já estão na fatura), e a parte
     estimada aparece separada do valor certo.
   - **Para desligar:** `--sem-variaveis` ou `projecao.variaveis = false`.
 - **`ft fatura`** (e o topo da aba Faturas): mostra a fatura aberta (a que recebe as compras de
