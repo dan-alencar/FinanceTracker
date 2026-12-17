@@ -1,13 +1,13 @@
 # Mapeamento do FinanceTracker: features, requisitos e componentes
 
-> Levantamento feito em 2026-12-17, sobre `main` (`56633be`), para orientar a
+> Levantamento feito em 2026-12-17, sobre a `main` anterior à reescrita do histórico (merge do PR #7), para orientar a
 > mudança de escopo: **de protótipo de SaaS para ferramenta de uso pessoal**.
 
 ## 1. Linha do tempo: as três encarnações do projeto
 
 | Fase | Onde está | O que era |
 |---|---|---|
-| **1. CLI Python** (2025) | histórico do git, commit `d19d9c3` | App de terminal com SQLite. Usuários locais com "chave de segurança" derivada de uma imagem, saldo único (consultar, definir, somar, subtrair) e formatação em BRL. O menu já previa **renda mensal, parcelamentos, pagamentos mensais recorrentes e investimentos**, mas nada disso chegou a ser implementado. |
+| **1. CLI Python** (2025) | histórico do git, commit `e3d22ee` | App de terminal com SQLite. Usuários locais com "chave de segurança" derivada de uma imagem, saldo único (consultar, definir, somar, subtrair) e formatação em BRL. O menu já previa **renda mensal, parcelamentos, pagamentos mensais recorrentes e investimentos**, mas nada disso chegou a ser implementado. |
 | **2. Spec SaaS "Dwarven Guild"** (jan/2026) | `init.sh` (removido; está no histórico) e PDF/LaTeX na tag `archive/develop` | PRD de um app gamificado para jovens de 16 a 25 anos: RF01 a RF07 (login com e-mail e Google, avatar, transações em 6 categorias, dashboard gamificado, missões com no máximo 3 ativas, loja com 10 cosméticos, "Conselheiro" Mágico de Oz), além de analytics de eventos. |
 | **3. MVP React + Express + Supabase** (jan/2026, PRs #1 a #7) | `main` atual | Implementação parcial da spec feita com Codex. Mistura um núcleo financeiro real (contas, ledger, RPCs atômicas) com várias telas que só usam dados *mock* em memória. |
 
@@ -132,7 +132,7 @@ organização financeira pessoal no Brasil (cartão parcelado, assinaturas, sal�
 
 ### Críticos (segurança)
 1. **Chave `service_role` do Supabase exposta em repositório público**: estava em
-   `backend/.env` **e** em `backend/.env.example` (commits `8af91f0`, `57311ee`).
+   `backend/.env` **e** em `backend/.env.example` (commits "funcionando" e "Setting up"; removida do histórico na higienização, ver §7).
    Essa chave ignora o RLS e dá acesso total ao banco. **É preciso rotacioná-la no
    painel do Supabase.** Apagar os arquivos não basta, porque eles continuam no histórico.
 2. **Rotas que confiam no header `x-user-id`** (`/budgets`, `/inventory`, `/loadout`,
@@ -169,7 +169,7 @@ organização financeira pessoal no Brasil (cartão parcelado, assinaturas, sal�
 
 ## 7. Limpeza executada nesta etapa
 
-Branch `chore/limpeza-escopo-pessoal`:
+Branch `chore/limpeza-escopo-pessoal`, integrada à `main` via fast-forward:
 - `.gitignore` criado (`node_modules/`, `.env`, `dist/`, `.idea/`...).
 - Removidos do controle de versão: `backend/node_modules` e `frontend/node_modules`
   (cerca de 5.300 arquivos), `backend/.env`, `frontend/.env` e `.idea/` (config do PyCharm da era Python).
@@ -178,6 +178,15 @@ Branch `chore/limpeza-escopo-pessoal`:
 - `init.sh` removido: era o gerador de um scaffold com outra estrutura
   (`apps/web`, `apps/api`). A spec que ele contém está resumida na §1 e preservada no histórico.
 - README reescrito para o novo escopo.
+
+Higienização do histórico (reescrito com `git filter-repo` e enviado com force-push):
+- Saíram de **todos** os commits: `backend/.env`, `frontend/.env`, `node_modules/`,
+  `.idea/`, `__pycache__/*.pyc` e os bancos SQLite (`*.db`) da era Python.
+- As duas chaves JWT do Supabase (anon e `service_role`) foram trocadas por `REMOVIDO` em todo o histórico.
+- O `.git` caiu de cerca de 16 MB para cerca de 600 KB.
+- Ressalva: o GitHub mantém refs somente leitura dos PRs (`refs/pull/1..7/head`) com os commits antigos.
+  Elas só somem a pedido ao suporte do GitHub. Por isso a **rotação da chave continua obrigatória**.
+- Backup pré-reescrita: `~/Documents/GitHub/FinanceTracker-backup-2026-12-17.bundle` (contém os segredos; fica só local).
 
 Branches remotas:
 - As 8 branches `codex/*` já integradas à `main` foram apagadas.

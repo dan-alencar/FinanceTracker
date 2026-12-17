@@ -36,5 +36,5 @@ O schema do banco está em `docs/supabase_schema.sql` (veja as ressalvas em
 
 ## Histórico
 
-- Versão CLI em Python (SQLite): preservada no histórico do git (commit `d19d9c3`).
+- Versão CLI em Python (SQLite): preservada no histórico do git (commit `e3d22ee`).
 - Documentos originais do conceito (PDF/LaTeX): tag `archive/develop`.
