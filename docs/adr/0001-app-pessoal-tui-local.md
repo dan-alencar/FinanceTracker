@@ -217,6 +217,36 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   - contente: o resto.
   - A animação fica desligada com `NO_COLOR` ou `FT_SEM_ANIMACAO`.
 
+### Notas de implementação do M5
+- **Transferências:** um par de lançamentos com o mesmo `transfer_id` e uma categoria do tipo
+  transferência: "Pagamento de fatura" quando o destino é um cartão, "Transferência entre
+  contas" nos outros casos.
+  - **Formas de criar:** `ft transferir` lança as duas pontas; `ft vincular`/`ft desvincular`
+    tratam lançamentos que já existem.
+  - **Vinculação automática** (`ft conciliar`, e sozinha depois de sync e importação): exige
+    mesmo valor com sinal oposto, contas diferentes, até 3 dias de distância e pelo menos uma ponta
+    com cara de transferência (categoria do tipo transferência, código da Pluggy 04/0506/0510, ou
+    "pagamento de fatura"/"pagamento recebido" na descrição). Só vincula quando o par é único dos
+    dois lados.
+  - **Não mexe** em lançamentos que o usuário categorizou à mão como gasto ou receita.
+  - **Dados reais:** os 19 pagamentos de fatura do ano casaram 1:1, todos no mesmo dia.
+    "Valor adicionado na conta por cartão de crédito" não tem par exato e fica de fora.
+- **Parcelas futuras:** não são gravadas. São derivadas da parcela mais recente de cada compra,
+  agrupando por conta, `purchase_date`, total de parcelas e descrição sem o "n/N".
+  - Compras cuja última parcela conhecida tem mais de 45 dias são ignoradas (antecipadas ou
+    estornadas).
+  - `bill_forecasts` monta as próximas faturas a partir das compras pendentes e das parcelas,
+    usando o dia de fechamento: compra no dia do fechamento vai para a fatura seguinte.
+- **Recorrências** (tabela `recurrences`): semanal, mensal ou anual, a cada N períodos, com
+  padrão de texto e tolerância de valor (15%).
+  - As ocorrências são calculadas, não gravadas. A conciliação liga o lançamento real pelo
+    `recurrence_id`, com janela de 2, 8 ou 10 dias, e pode categorizar.
+  - O status mostra o último pagamento, o próximo vencimento e os atrasos dos últimos 95 dias.
+  - `ft recorrente sugerir` procura, nos últimos 6 meses, padrões de uma vez por mês com pelo
+    menos 3 meses consecutivos até o mês passado e variação de valor de até 15%.
+- **TUI:** marcadores ⇄ (transferência) e ↻ (recorrência); próximas faturas na aba Faturas;
+  aba Recorrentes. O anão fica preocupado com recorrência atrasada.
+
 ## Roadmap
 
 | Marco | Entrega |
@@ -226,6 +256,6 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 | **M2** ✅ | Categorias e regras; importação OFX/CSV com deduplicação |
 | **M3** ✅ | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
 | **M4** ✅ | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
-| **M5** | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |
+| **M5** ✅ | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |
 | **M6** | Projeção de fluxo de caixa; orçamento mensal; metas; investimentos |
 | **M7** | Backup rotativo, config, polimento, empacotamento (`uv tool install`) |

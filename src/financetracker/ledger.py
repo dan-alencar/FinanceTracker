@@ -70,6 +70,10 @@ class Transaction:
     note: str | None
     category_source: str = "none"
     counterparty: str | None = None
+    transfer_id: str | None = None
+    recurrence_id: int | None = None
+    installment_n: int | None = None
+    installment_total: int | None = None
 
 
 CATEGORY_KINDS = {"despesa": "expense", "receita": "income", "transferencia": "transfer"}
@@ -251,6 +255,10 @@ def _transaction(row: sqlite3.Row) -> Transaction:
         note=row["note"],
         category_source=row["category_source"],
         counterparty=row["counterparty"],
+        transfer_id=row["transfer_id"],
+        recurrence_id=row["recurrence_id"],
+        installment_n=row["installment_n"],
+        installment_total=row["installment_total"],
     )
 
 
@@ -382,6 +390,11 @@ def update_transaction(
 
 def delete_transaction(conn: sqlite3.Connection, tx_id: int) -> Transaction:
     tx = get_transaction(conn, tx_id)
+    if tx.transfer_id:  # a outra ponta deixa de ser transferência vinculada
+        conn.execute(
+            "UPDATE transactions SET transfer_id = NULL WHERE transfer_id = ? AND id <> ?",
+            (tx.transfer_id, tx_id),
+        )
     conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
     return tx
 

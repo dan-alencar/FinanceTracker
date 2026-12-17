@@ -1,0 +1,153 @@
+"""Parcelas futuras e faturas previstas do cartão.
+
+As parcelas futuras não são gravadas: são derivadas, a cada consulta, da parcela mais recente
+conhecida de cada compra (n de N). Quando a parcela seguinte chega pela Pluggy/extrato, a
+projeção encolhe sozinha; não há nada a conciliar nem a apagar.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date
+
+from .dates import add_months
+from .text import name_key
+
+# "Loja 2/10", "Loja - Parcela 2/10", "Loja PARC 02/10"
+_INSTALLMENT_SUFFIX = re.compile(
+    r"[\s\-\u2013]*(?:parcela|parc\.?)?\s*\d{1,2}\s*/\s*\d{1,2}\s*$", re.I
+)
+
+
+@dataclass(frozen=True)
+class FutureInstallment:
+    account_id: int
+    date: date  # data prevista do lançamento da parcela
+    amount_cents: int
+    description: str
+    n: int
+    total: int
+
+
+@dataclass
+class BillForecast:
+    account_id: int
+    due_date: date
+    closing_date: date
+    installments_cents: int = 0
+    installments: int = 0
+    pending_cents: int = 0  # compras pendentes (fatura aberta)
+    pending: int = 0
+
+    @property
+    def total_cents(self) -> int:
+        return self.installments_cents + self.pending_cents
+
+
+def base_description(description: str) -> str:
+    return _INSTALLMENT_SUFFIX.sub("", description).strip()
+
+
+STALE_DAYS = 45  # parcela seguinte que não chegou nesse prazo: compra antecipada/estornada
+
+
+def future_installments(
+    conn: sqlite3.Connection, *, account_id: int | None = None, today: date | None = None
+) -> list[FutureInstallment]:
+    today = today or date.today()
+    params: list = []
+    where = "installment_total > 1 AND installment_n IS NOT NULL AND status <> 'projected'"
+    if account_id is not None:
+        where += " AND account_id = ?"
+        params.append(account_id)
+    groups: dict[tuple, sqlite3.Row] = {}
+    for r in conn.execute(
+        f"""SELECT account_id, date, amount_cents, description, installment_n, installment_total,
+                   purchase_date FROM transactions WHERE {where}""",
+        params,
+    ):
+        key = (
+            r["account_id"],
+            r["purchase_date"] or "",
+            r["installment_total"],
+            name_key(base_description(r["description"])),
+        )
+        if key not in groups or r["installment_n"] > groups[key]["installment_n"]:
+            groups[key] = r
+    out = []
+    for r in groups.values():
+        last_date = date.fromisoformat(r["date"])
+        if (today - last_date).days > STALE_DAYS:
+            continue
+        for k in range(r["installment_n"] + 1, r["installment_total"] + 1):
+            out.append(
+                FutureInstallment(
+                    account_id=r["account_id"],
+                    date=add_months(last_date, k - r["installment_n"]),
+                    amount_cents=r["amount_cents"],
+                    description=base_description(r["description"]),
+                    n=k,
+                    total=r["installment_total"],
+                )
+            )
+    out.sort(key=lambda f: (f.date, f.description))
+    return out
+
+
+def bill_dates(closing_day: int, due_day: int, when: date) -> tuple[date, date]:
+    """Fechamento e vencimento da fatura em que cai uma compra feita em `when`.
+    Compra no dia do fechamento (ou depois) vai para a fatura seguinte."""
+    closing = add_months(when.replace(day=1), 0, day=closing_day)
+    if when >= closing:
+        closing = add_months(closing.replace(day=1), 1, day=closing_day)
+    due_offset = 0 if due_day > closing_day else 1
+    due = add_months(closing.replace(day=1), due_offset, day=due_day)
+    return closing, due
+
+
+def bill_forecasts(
+    conn: sqlite3.Connection, *, today: date | None = None, months: int = 12
+) -> list[BillForecast]:
+    """Faturas previstas por cartão: fatura aberta (pendentes) + parcelas futuras."""
+    today = today or date.today()
+    cards = conn.execute(
+        "SELECT id, closing_day, due_day FROM accounts WHERE kind = 'credit_card' AND archived = 0"
+    ).fetchall()
+    forecasts: dict[tuple[int, date], BillForecast] = {}
+    horizon = add_months(today, months)
+
+    def bucket(card: sqlite3.Row, when: date) -> BillForecast | None:
+        if not card["closing_day"] or not card["due_day"]:
+            return None
+        closing, due = bill_dates(card["closing_day"], card["due_day"], when)
+        if closing <= today:  # fatura já fechou: o que ainda não entrou vai para a aberta
+            closing, due = bill_dates(card["closing_day"], card["due_day"], today)
+        if due > horizon:
+            return None
+        key = (card["id"], due)
+        if key not in forecasts:
+            forecasts[key] = BillForecast(card["id"], due, closing)
+        return forecasts[key]
+
+    by_card = defaultdict(list)
+    for f in future_installments(conn, today=today):
+        by_card[f.account_id].append(f)
+    for card in cards:
+        for f in by_card.get(card["id"], []):
+            b = bucket(card, f.date)
+            if b:
+                b.installments_cents += -f.amount_cents
+                b.installments += 1
+        for r in conn.execute(
+            "SELECT date, amount_cents FROM transactions "
+            "WHERE account_id = ? AND status = 'pending'",
+            (card["id"],),
+        ):
+            b = bucket(card, date.fromisoformat(r["date"]))
+            if b:
+                b.pending_cents += -r["amount_cents"]
+                b.pending += 1
+    return sorted(forecasts.values(), key=lambda b: (b.due_date, b.account_id))

@@ -144,3 +144,14 @@ def test_auto_sync_only_when_stale(db_file):
     assert not app._sync_is_stale()
     conn.execute("UPDATE pluggy_items SET last_sync_at = '2020-01-01T00:00:00+00:00'")
     assert app._sync_is_stale()
+
+
+def test_overdue_recurrence_worries_the_dwarf(conn):
+    from financetracker import recurrences
+
+    recurrences.create(
+        conn, description="Aluguel", amount_cents=-150000, day=5, start=date(2026, 10, 1)
+    )
+    snap = snapshot(conn, today=date(2026, 12, 17))
+    assert snap.overdue_recurrences == 1
+    assert mood_for(snap) is Mood.WORRIED

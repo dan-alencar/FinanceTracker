@@ -408,3 +408,19 @@ def test_cli_sync_faturas_and_pluggy_ls(db_file, fake, monkeypatch):
     fake.item["status"] = "OUTDATED"
     r = run(app, ["sync"])
     assert r.exit_code == 1 and "meu.pluggy.ai" in r.text
+
+
+def test_sync_links_bill_payment(conn, client, fake):
+    fake.txs[CHK].append(
+        tx("c4", "2026-11-28T15:00:00.000Z", -300.00, "Pagamento de fatura", cat="05000000")
+    )
+    add_item(conn, ITEM)
+    report = sync_all(conn, client, today=TODAY)
+    assert report.reconcile.bill_payments == 1
+    c4, k3 = by_ext(conn, "c4"), by_ext(conn, "k3")
+    assert c4["transfer_id"] and c4["transfer_id"] == k3["transfer_id"]
+    assert c4["category_id"] == k3["category_id"]
+    # re-sync não desfaz a categoria nem o vínculo
+    sync_all(conn, client, today=TODAY)
+    assert by_ext(conn, "c4")["transfer_id"] == c4["transfer_id"]
+    assert by_ext(conn, "c4")["category_id"] == c4["category_id"]
