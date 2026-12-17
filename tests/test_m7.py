@@ -180,3 +180,19 @@ def test_default_backup_folder_is_next_to_the_db(monkeypatch):
     """A pasta padrão fica junto do banco (dados do usuário), nunca dentro do repositório."""
     monkeypatch.delenv("FT_DB", raising=False)
     assert config.backup_dir() == config.data_dir() / "backups"
+
+
+def test_local_timestamp(monkeypatch):
+    import time
+
+    from financetracker.cli import _local_ts
+
+    monkeypatch.setenv("TZ", "America/Sao_Paulo")
+    time.tzset()
+    try:
+        assert _local_ts("2026-12-17T17:04:00+00:00") == "17/12/2026 14:04"
+        assert _local_ts("2026-12-17 17:04:00") == "17/12/2026 14:04"  # datetime('now') do SQLite
+        assert _local_ts(None) == "nunca"
+    finally:
+        monkeypatch.undo()
+        time.tzset()

@@ -6,7 +6,7 @@ import functools
 import os
 import sqlite3
 import sys
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -627,6 +627,16 @@ def regra_aplicar(
 # --------------------------------------------------------------------------- Pluggy
 
 
+def _local_ts(iso: str | None) -> str:
+    """Horário gravado em UTC (ISO) mostrado no fuso local: 17/12/2026 14:04."""
+    if not iso:
+        return "nunca"
+    moment = datetime.fromisoformat(iso)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone().strftime("%d/%m/%Y %H:%M")
+
+
 def _consent_warnings(conn: sqlite3.Connection) -> None:
     for row in pluggy.list_items(conn):
         if not row["consent_expires_at"]:
@@ -679,7 +689,7 @@ def pluggy_ls() -> None:
         table.add_row(
             r["label"] or r["item_id"],
             status,
-            (r["last_sync_at"] or "nunca")[:16].replace("T", " "),
+            _local_ts(r["last_sync_at"]),
             format_date(r["consent_expires_at"][:10]) if r["consent_expires_at"] else "—",
             ", ".join(a["name"] for a in accounts) or "—",
         )
@@ -1552,7 +1562,7 @@ def diagnostico() -> None:
         if row["last_sync_error"]:
             console.print(f"{bad} {label}: erro no último sync ({row['last_sync_error'][:60]})")
         else:
-            last = (row["last_sync_at"] or "nunca")[:16].replace("T", " ")
+            last = _local_ts(row["last_sync_at"])
             console.print(f"{ok} {label}: {row['status'] or '—'}, último sync {last}")
     _consent_warnings(conn)
 
