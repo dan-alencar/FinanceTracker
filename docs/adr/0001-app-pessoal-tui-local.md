@@ -274,6 +274,29 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   um pagamento lançado à mão quite a recorrência.
 - **Anão preocupado** também quando o orçamento estoura ou a projeção fica negativa em 30 dias.
 
+### Notas de implementação do M7
+- **Abertura do banco** (`backup.open_db`, usada pela CLI e pela TUI):
+  - se o banco existe numa versão antiga, faz backup `antes-vN`, migra e depois faz o backup
+    diário (`auto`) quando o último tiver mais de 24 h;
+  - uma falha de disco no backup automático não impede o uso;
+  - o backup antes de migrar é obrigatório: se falhar, o app não migra.
+- **Backups:** feitos pela API de backup do SQLite (cópia consistente com WAL), com permissão 600 e
+  verificados com `integrity_check`.
+  - Rotação avô-pai-filho, configurável (padrão: 7 diários, 4 semanais e 12 mensais); os 3
+    mais novos nunca são apagados.
+  - Restaurar faz antes um backup `antes-restauro` e reaplica as migrações se o backup for antigo.
+- **Configuração:** `~/.config/financetracker/config.toml` (`FT_CONFIG` sobrescreve), lida com
+  `tomllib`. Chaves com tipo e padrão: `backup.*`, `tui.sync_horas`, `tui.animacao` e
+  `projecao.dias`. `ft config definir` valida o valor e reescreve o arquivo.
+- **`ft diagnostico`:** confere versão do schema, integridade, chaves estrangeiras, permissões,
+  contagens, idade do último backup, credenciais no chaveiro e estado das conexões.
+- **`ft exportar`:** CSV com `;`, vírgula decimal e BOM, para o Excel ler acentos, com
+  permissão 600.
+- **Empacotamento:** a versão 0.7.0 instala com `uv tool install git+https://github.com/...`; o
+  wheel leva as migrações. `ft --version`.
+- **Contas novas do sync** recebem o apelido da conexão ("Nubank", "Cartão Nubank") em vez do
+  nome comercial, que às vezes é a razão social.
+
 ## Roadmap
 
 | Marco | Entrega |
@@ -285,4 +308,4 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 | **M4** ✅ | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
 | **M5** ✅ | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |
 | **M6** ✅ | Projeção de fluxo de caixa; orçamento mensal; metas; investimentos |
-| **M7** | Backup rotativo, config, polimento, empacotamento (`uv tool install`) |
+| **M7** ✅ | Backup rotativo, config, polimento, empacotamento (`uv tool install`) |

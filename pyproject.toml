@@ -1,9 +1,19 @@
 [project]
 name = "financetracker"
-version = "0.1.0"
+version = "0.7.0"
 description = "Organização financeira pessoal no terminal"
 readme = "README.md"
 requires-python = ">=3.12"
+authors = [{ name = "Danilo Alencar" }]
+keywords = ["finanças", "terminal", "tui", "open finance", "pluggy"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Portuguese (Brazilian)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Accounting",
+]
 dependencies = [
     "typer>=0.12",
     "rich>=13.7",
@@ -12,6 +22,9 @@ dependencies = [
     "keyring>=25.7.0",
     "textual>=8.2.8",
 ]
+
+[project.urls]
+Repository = "https://github.com/dan-alencar/FinanceTracker"
 
 [project.scripts]
 ft = "financetracker.cli:main"

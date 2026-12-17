@@ -32,19 +32,21 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import budget, goals, installments, ledger, projection, recurrences, rules
+from . import budget, config, goals, installments, ledger, projection, recurrences, rules
+from .backup import open_db
 from .db import connect
 from .mascot import COLORS, SPRITES, Mood, mood_for, snapshot
 from .money import format_brl
 
 IDLE_SECONDS = 120
-AUTO_SYNC_HOURS = 6  # a Pluggy atualiza o Nubank 1x/dia; abrir a TUI sincroniza se passou disso
 FRAME_SECONDS = 0.7
 ROW_LIMIT = 300
 
 
 def animations_enabled() -> bool:
-    return not (os.environ.get("NO_COLOR") or os.environ.get("FT_SEM_ANIMACAO"))
+    if os.environ.get("NO_COLOR") or os.environ.get("FT_SEM_ANIMACAO"):
+        return False
+    return bool(config.get("tui.animacao"))
 
 
 # --------------------------------------------------------------------------- widgets
@@ -173,7 +175,7 @@ class FinanceApp(App):
     def __init__(self, db_file: Path | str, *, animate: bool | None = None, auto_sync: bool = True):
         super().__init__()
         self.db_file = db_file
-        self.conn: sqlite3.Connection = connect(db_file)
+        self.conn: sqlite3.Connection = open_db(Path(db_file))
         self.animate = animations_enabled() if animate is None else animate
         self.syncing = False
         self.last_activity = time.monotonic()
@@ -229,7 +231,8 @@ class FinanceApp(App):
         last = datetime.fromisoformat(row[1])
         if last.tzinfo is None:  # datetime('now') do SQLite é UTC sem fuso
             last = last.replace(tzinfo=UTC)
-        return datetime.now(UTC) - last > timedelta(hours=AUTO_SYNC_HOURS)
+        hours = int(config.get("tui.sync_horas"))
+        return datetime.now(UTC) - last > timedelta(hours=hours)
 
     # ------------------------------------------------------------------ dados
 
@@ -407,11 +410,12 @@ class FinanceApp(App):
         self.query_one("#month", Static).update(text)
 
     def _render_projection(self) -> None:
-        p = projection.project(self.conn, days=90)
+        days = int(config.get("projecao.dias"))
+        p = projection.project(self.conn, days=days)
         text = Text()
         text.append(_sep("Disponível hoje "), style="bold")
         text.append_text(_money_text(p.opening_cents))
-        text.append(_sep("   em 90 dias "))
+        text.append(_sep(f"   em {days} dias "))
         text.append_text(_money_text(p.closing_cents))
         text.append("\n\n")
         values = [b for _, b in p.balances]

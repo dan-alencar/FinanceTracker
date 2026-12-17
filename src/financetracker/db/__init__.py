@@ -65,6 +65,18 @@ def migrate(conn: sqlite3.Connection) -> int:
     return current
 
 
+def schema_version(path: Path | str) -> int:
+    """Versão do schema de um banco existente, sem migrar (0 se não existe ou está vazio)."""
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return 0
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+
+
 def connect(path: Path | str, *, create: bool = True) -> sqlite3.Connection:
     path = Path(path)
     if path != Path(":memory:"):

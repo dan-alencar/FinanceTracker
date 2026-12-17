@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import functools
+import os
 import sqlite3
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -14,7 +15,9 @@ from rich.console import Console
 from rich.table import Table
 
 from . import (
+    backup,
     budget,
+    config,
     goals,
     importing,
     installments,
@@ -28,7 +31,6 @@ from . import (
 )
 from .config import db_path
 from .dates import DateError, format_date, parse_date
-from .db import connect
 from .money import MoneyError, format_brl, parse_brl
 from .reconcile import ReconcileReport, reconcile
 
@@ -50,6 +52,13 @@ orcamento_app = typer.Typer(
 )
 meta_app = typer.Typer(help="Metas de economia.")
 invest_app = typer.Typer(help="Investimentos: valor atual e rendimento.")
+backup_app = typer.Typer(
+    help="Backups do banco (automáticos 1x/dia e antes de atualizar).",
+    invoke_without_command=True,
+)
+config_app = typer.Typer(
+    help="Configuração (~/.config/financetracker/config.toml).", invoke_without_command=True
+)
 app.add_typer(conta_app, name="conta")
 app.add_typer(categoria_app, name="categoria")
 app.add_typer(regra_app, name="regra")
@@ -58,13 +67,15 @@ app.add_typer(recorrente_app, name="recorrente")
 app.add_typer(orcamento_app, name="orcamento")
 app.add_typer(meta_app, name="meta")
 app.add_typer(invest_app, name="investimento")
+app.add_typer(backup_app, name="backup")
+app.add_typer(config_app, name="config")
 
 console = Console()
 err_console = Console(stderr=True)
 
 
 def _conn() -> sqlite3.Connection:
-    return connect(db_path())
+    return backup.open_db(db_path())
 
 
 def handle_errors(fn):
@@ -83,6 +94,8 @@ def handle_errors(fn):
             budget.BudgetError,
             goals.GoalError,
             investments.InvestmentError,
+            backup.BackupError,
+            config.ConfigError,
         ) as exc:
             err_console.print(f"[bold red]✘[/] {exc}")
             raise typer.Exit(1) from None
@@ -104,8 +117,31 @@ def _money(cents: int, *, signed: bool = False) -> str:
 # --------------------------------------------------------------------------- raiz
 
 
+def _version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("financetracker")
+    except PackageNotFoundError:
+        return "dev"
+
+
+def _print_version(value: bool) -> None:
+    if value:
+        console.print(f"financetracker {_version()}")
+        raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
-def root(ctx: typer.Context) -> None:
+def root(
+    ctx: typer.Context,
+    versao: Annotated[
+        bool,
+        typer.Option(
+            "--version", "-V", callback=_print_version, is_eager=True, help="Mostra a versão."
+        ),
+    ] = False,
+) -> None:
     """Sem subcomando: abre a interface (TUI) no terminal; fora de um terminal, mostra o saldo."""
     if ctx.invoked_subcommand is None:
         if sys.stdout.isatty() and sys.stdin.isatty():
@@ -1175,10 +1211,13 @@ def orcamento_rm(
 @app.command()
 @handle_errors
 def projecao(
-    dias: Annotated[int, typer.Option("--dias", help="Horizonte: 30, 60, 90...")] = 90,
+    dias: Annotated[
+        int | None, typer.Option("--dias", help="Horizonte: 30, 60, 90... (padrão: config).")
+    ] = None,
 ) -> None:
     """Saldo disponível previsto: recorrências e faturas a vencer."""
     conn = _conn()
+    dias = dias or int(config.get("projecao.dias"))
     p = projection.project(conn, days=dias)
     console.print(
         f"[bold]disponível hoje[/] {_money(p.opening_cents)} → "
@@ -1357,6 +1396,222 @@ def investimento_ls() -> None:
             f"[dim]caixinhas/aplicação automática em {name}: {format_brl(cents)} "
             f"(Pluggy, {format_date(when[:10])})[/]"
         )
+
+
+# --------------------------------------------------------------------------- M7
+
+
+def _size(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024  # type: ignore[assignment]
+    return str(n)
+
+
+@backup_app.callback()
+def backup_root(ctx: typer.Context) -> None:
+    """Sem subcomando: faz um backup agora."""
+    if ctx.invoked_subcommand is None:
+        backup_agora()
+
+
+@backup_app.command("agora")
+@handle_errors
+def backup_agora() -> None:
+    """Faz um backup agora (e aplica a rotação)."""
+    _conn().close()
+    made = backup.create(db_path(), reason="manual")
+    removed = backup.prune()
+    console.print(f"[green]✔[/] backup em [bold]{made.path}[/] ({_size(made.size)}, verificado)")
+    if removed:
+        console.print(f"[dim]rotação: {len(removed)} backup(s) antigo(s) removido(s)[/]")
+
+
+@backup_app.command("ls")
+@handle_errors
+def backup_ls() -> None:
+    """Lista os backups (mais novo primeiro)."""
+    items = backup.list_backups()
+    console.print(f"[dim]pasta: {config.backup_dir()}[/]")
+    if not items:
+        console.print("[dim]nenhum backup ainda; faça um com ft backup[/]")
+        return
+    table = Table(box=None, header_style="bold")
+    for col in ("quando", "motivo", "tamanho", "arquivo"):
+        table.add_column(col, justify="right" if col == "tamanho" else "left")
+    for b in items:
+        table.add_row(
+            b.taken_at.strftime("%d/%m/%Y %H:%M"), b.reason or "", _size(b.size), b.path.name
+        )
+    console.print(table)
+
+
+@backup_app.command("restaurar")
+@handle_errors
+def backup_restaurar(
+    arquivo: Annotated[str, typer.Argument(help="Nome do backup (de ft backup ls) ou caminho.")],
+    sim: Annotated[bool, typer.Option("--sim", "-y", help="Não pedir confirmação.")] = False,
+) -> None:
+    """Substitui o banco atual por um backup (o estado atual é salvo antes)."""
+    path = Path(arquivo).expanduser()
+    if not path.exists():
+        path = config.backup_dir() / arquivo
+    if not path.exists():
+        raise backup.BackupError(f"backup não encontrado: {arquivo}")
+    if not sim and not _confirm(f"Substituir o banco atual por {path.name}?"):
+        raise typer.Exit(1)
+    safety = backup.restore(path, db_path())
+    _conn().close()  # aplica migrações se o backup for de uma versão anterior
+    console.print(f"[green]✔[/] banco restaurado de {path.name}")
+    if safety:
+        console.print(f"[dim]o estado anterior ficou em {safety.path.name}[/]")
+
+
+@config_app.callback()
+def config_root(ctx: typer.Context) -> None:
+    """Sem subcomando: mostra a configuração efetiva."""
+    if ctx.invoked_subcommand is None:
+        config_ls()
+
+
+@config_app.command("ls")
+@handle_errors
+def config_ls() -> None:
+    """Mostra cada opção, seu valor e de onde veio."""
+    console.print(f"[dim]arquivo: {config.config_path()}[/]")
+    table = Table(box=None, header_style="bold")
+    for col in ("chave", "valor", "", "descrição"):
+        table.add_column(col)
+    for key, (value, in_file) in config.effective().items():
+        shown = ("sim" if value else "não") if isinstance(value, bool) else str(value)
+        if key == "backup.pasta" and not value:
+            shown = f"[dim]{config.backup_dir()}[/]"
+        table.add_row(
+            key, shown, "" if in_file else "[dim]padrão[/]", f"[dim]{config.SETTINGS[key].help}[/]"
+        )
+    console.print(table)
+
+
+@config_app.command("definir")
+@handle_errors
+def config_definir(chave: str, valor: str) -> None:
+    """Altera uma opção. Ex.: ft config definir backup.pasta ~/Nextcloud/ft-backups"""
+    value = config.set_value(chave, valor)
+    console.print(f"[green]✔[/] {chave} = {value}")
+
+
+@app.command()
+@handle_errors
+def diagnostico() -> None:
+    """Verifica banco, permissões, backups, credenciais e conexões."""
+    import stat
+
+    from .db import latest_version
+
+    ok, warn, bad = "[green]✔[/]", "[yellow]⚠[/]", "[red]✘[/]"
+    path = db_path()
+    console.print(f"financetracker {_version()} · banco [bold]{path}[/]")
+    conn = _conn()
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    fks = conn.execute("PRAGMA foreign_key_check").fetchall()
+    latest = latest_version()
+    console.print(f"{ok if version == latest else bad} schema v{version} (atual v{latest})")
+    console.print(f"{ok if integrity == 'ok' else bad} integridade: {integrity}")
+    console.print(f"{ok if not fks else bad} chaves estrangeiras: {len(fks)} problema(s)")
+    mode = stat.S_IMODE(path.stat().st_mode)
+    console.print(
+        f"{ok if mode & 0o077 == 0 else warn} permissões do banco: {oct(mode)}"
+        + ("" if mode & 0o077 == 0 else " (outros usuários podem ler; rode chmod 600)")
+    )
+    counts = conn.execute(
+        "SELECT (SELECT COUNT(*) FROM accounts), (SELECT COUNT(*) FROM transactions), "
+        "(SELECT COUNT(*) FROM transactions WHERE category_id IS NULL)"
+    ).fetchone()
+    console.print(
+        f"{ok} {counts[0]} conta(s), {counts[1]} lançamento(s), {counts[2]} sem categoria"
+    )
+    items = backup.list_backups()
+    if not items:
+        console.print(f"{warn} nenhum backup em {config.backup_dir()}")
+    else:
+        age = datetime.now() - items[0].taken_at
+        icon = ok if age.days < 2 else warn
+        console.print(
+            f"{icon} {len(items)} backup(s); o último há {age.days} dia(s) "
+            f"[dim]({config.backup_dir()})[/]"
+        )
+    try:
+        pluggy.load_credentials()
+        console.print(f"{ok} credenciais da Pluggy no chaveiro do sistema")
+    except pluggy.PluggyError as exc:
+        console.print(f"{warn} Pluggy: {exc}")
+    for row in pluggy.list_items(conn):
+        label = row["label"] or row["item_id"][:8]
+        if row["last_sync_error"]:
+            console.print(f"{bad} {label}: erro no último sync ({row['last_sync_error'][:60]})")
+        else:
+            last = (row["last_sync_at"] or "nunca")[:16].replace("T", " ")
+            console.print(f"{ok} {label}: {row['status'] or '—'}, último sync {last}")
+    _consent_warnings(conn)
+
+
+@app.command()
+@handle_errors
+def exportar(
+    arquivo: Annotated[Path, typer.Argument(help="Arquivo CSV de saída.")],
+    conta: Annotated[str | None, typer.Option("--conta", "-a")] = None,
+    de: Annotated[str | None, typer.Option("--de")] = None,
+    ate: Annotated[str | None, typer.Option("--ate")] = None,
+) -> None:
+    """Exporta lançamentos para CSV (abre no LibreOffice/Excel/Sheets)."""
+    import csv
+
+    conn = _conn()
+    txs = ledger.list_transactions(
+        conn,
+        account=ledger.find_account(conn, conta) if conta else None,
+        start=parse_date(de) if de else None,
+        end=parse_date(ate) if ate else None,
+        limit=None,
+    )
+    arquivo = arquivo.expanduser()
+    if arquivo.exists() and not _confirm(f"{arquivo} já existe. Sobrescrever?"):
+        raise typer.Exit(1)
+    with arquivo.open("w", newline="", encoding="utf-8-sig") as f:  # BOM: Excel lê acentos
+        w = csv.writer(f, delimiter=";")
+        w.writerow(
+            [
+                "id",
+                "data",
+                "valor",
+                "descrição",
+                "categoria",
+                "conta",
+                "status",
+                "transferência",
+                "parcela",
+                "observação",
+            ]
+        )
+        for t in reversed(txs):
+            w.writerow(
+                [
+                    t.id,
+                    t.date.isoformat(),
+                    f"{t.amount_cents / 100:.2f}".replace(".", ","),
+                    t.description,
+                    t.category_name or "",
+                    t.account_name,
+                    t.status,
+                    "sim" if t.transfer_id else "",
+                    f"{t.installment_n}/{t.installment_total}" if t.installment_total else "",
+                    t.note or "",
+                ]
+            )
+    os.chmod(arquivo, 0o600)
+    console.print(f"[green]✔[/] {len(txs)} lançamento(s) em [bold]{arquivo}[/]")
 
 
 def main() -> None:

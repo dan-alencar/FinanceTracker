@@ -1,24 +1,30 @@
 # FinanceTracker
 
-Organização financeira **pessoal** no terminal: contas, gastos e recebimentos, com
-sincronização com o Nubank e o BB via Open Finance (Meu Pluggy) nos próximos marcos.
+Organização financeira **pessoal** no terminal: contas, gastos e recebimentos, cartão com
+faturas e parcelas, recorrências, orçamento, metas, investimentos e projeção de saldo, com
+sincronização com o Nubank via Open Finance (Meu Pluggy) e um anão guardião do tesouro.
 
 As decisões de arquitetura e o roadmap estão em
 [`docs/adr/0001-app-pessoal-tui-local.md`](docs/adr/0001-app-pessoal-tui-local.md).
 
-> Estado atual: **M6**: CLI, importação, regras, sincronização com a Pluggy, TUI com o anão, transferências, parcelas, recorrências, resumo/orçamento, metas, investimentos e projeção de saldo.
+> Estado atual: **M7 (v0.7.0)**: todos os marcos do roadmap concluídos. Pendente: integração com o BB.
 
 ## Instalação
 
 Requer o [uv](https://docs.astral.sh/uv/). Ele instala o Python 3.12 sozinho, sem mexer no Python do sistema.
 
 ```bash
-uv sync                 # ambiente de desenvolvimento
-uv run ft --help
+# direto do GitHub
+uv tool install git+https://github.com/dan-alencar/FinanceTracker
 
-# ou, para ter o comando `ft` disponível globalmente:
-uv tool install --editable .
+# ou de um clone local (repita após atualizar o código)
+uv tool install --force --reinstall .
+
+ft --version
+ft diagnostico     # confere banco, backups, credenciais e conexões
 ```
+
+Para desenvolver: `uv sync` e `uv run ft ...`.
 
 ## Uso
 
@@ -137,6 +143,19 @@ Valores aceitam `35,90`, `35.90`, `1.234,56` ou `R$ 1.234,56`. Datas aceitam `ho
 - Valores guardados em **centavos inteiros**. Positivo entra na conta; negativo sai. No cartão,
   compras são negativas (a dívida cresce).
 - **Nada de dado pessoal vai para o repositório.**
+- **Backups** em `~/.local/share/financetracker/backups/` (ou na pasta configurada): um por dia,
+  automático, mais um antes de cada atualização do banco e antes de restaurar. A rotação mantém
+  7 diários, 4 semanais e 12 mensais. Cada cópia é verificada (`PRAGMA integrity_check`).
+
+```bash
+ft backup                        # backup agora
+ft backup ls
+ft backup restaurar ft-20261217-090000-auto.db
+ft config                        # opções e valores atuais
+ft config definir backup.pasta ~/Nextcloud/ft-backups   # pasta sincronizada = cópia fora do PC
+ft config definir tui.animacao não
+ft exportar ~/lancamentos.csv --de 01/01/2026           # CSV para planilha
+```
 
 ## Desenvolvimento
 
@@ -165,6 +184,8 @@ src/financetracker/
   projection.py    projeção do saldo disponível
   tui.py        interface Textual
   mascot.py     humor e sprites do anão
+  config.py     caminhos e config.toml
+  backup.py     backup verificado, rotação, restauro, abertura do banco
   cli.py        comandos `ft` (Typer + Rich)
 poc/            prova de conceito do Meu Pluggy (M0)
 tests/
