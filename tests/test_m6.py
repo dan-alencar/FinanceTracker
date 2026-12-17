@@ -426,7 +426,8 @@ def test_monthly_limit_and_card_overview(conn, accs):
     budget.set_limit(conn, 100000)
     lim = budget.monthly_limit(conn, TODAY)
     assert (lim.start, lim.end, lim.card_name) == (date(2026, 12, 3), date(2027, 1, 3), card.name)
-    assert lim.spent_cents == budget.summary_range(conn, lim.start, lim.end).expense_cents
+    assert lim.card_cents == 40000  # só a compra aberta no cartão; salário e padarias fora
+    assert lim.recurring_reserved_cents == 150000  # aluguel de 20/12, a vencer no ciclo
     assert lim.remaining_cents == 100000 - lim.spent_cents
     budget.set_limit(conn, None)
     assert budget.get_limit(conn) is None
@@ -478,16 +479,57 @@ def test_limit_follows_bill_cycle(conn, accs):
     budget.set_limit(conn, 50000)
     add(conn, card, date(2026, 12, 2), -11100, "Ciclo anterior", "lazer")  # fatura fechada
     add(conn, card, date(2026, 12, 3), -20000, "Dia do fechamento", "lazer")  # ciclo novo
-    add(conn, chk, date(2026, 12, 20), -5000, "Pix na conta", "alimentação")  # conta também
+    add(conn, card, date(2026, 12, 4), 3000, "Estorno", "lazer")  # abate
+    add(conn, chk, date(2026, 12, 6), -5000, "Pix avulso", "alimentação")  # conta: fora
     add(conn, card, date(2027, 1, 3), -7777, "Próximo ciclo", "lazer")
     lim = budget.monthly_limit(conn, TODAY)
     assert (lim.start, lim.last_day) == (date(2026, 12, 3), date(2027, 1, 2))
-    assert lim.spent_cents == 25000
+    assert (lim.card_cents, lim.spent_cents) == (17000, 17000)
     # no dia do fechamento já começa o ciclo seguinte
     nxt = budget.monthly_limit(conn, date(2027, 1, 3))
-    assert (nxt.start, nxt.spent_cents) == (date(2027, 1, 3), 7777)
+    assert (nxt.start, nxt.card_cents) == (date(2027, 1, 3), 7777)
     # sem cartão com fechamento: mês do calendário
     conn.execute("UPDATE accounts SET closing_day = NULL WHERE id = ?", (card.id,))
     cal = budget.monthly_limit(conn, TODAY)
     assert (cal.start, cal.end, cal.card_name) == (date(2026, 12, 1), date(2027, 1, 1), None)
-    assert cal.spent_cents == 11100 + 20000 + 5000
+    assert cal.card_cents == 11100 + 20000 - 3000
+
+
+def test_limit_reserves_recurrences(conn, accs):
+    chk, card, _ = accs
+    conn.execute("UPDATE accounts SET closing_day = 3, due_day = 10 WHERE id = ?", (card.id,))
+    budget.set_limit(conn, 500000)
+    start = date(2026, 11, 1)
+    aluguel = recurrences.create(
+        conn, description="Aluguel", amount_cents=-150000, day=5, start=start, account=chk
+    )  # 05/12: já pago
+    recurrences.create(
+        conn, description="Condomínio", amount_cents=-40000, day=28, start=start, account=chk
+    )  # 28/12: ainda vai vencer -> reservado
+    netflix = recurrences.create(
+        conn, description="Netflix", amount_cents=-5590, day=8, start=start, account=card
+    )  # no cartão, já cobrado
+    recurrences.create(
+        conn, description="Internet", amount_cents=-9990, day=20, start=start, account=card
+    )  # no cartão, a vencer -> reservado
+    recurrences.create(
+        conn, description="Salário", amount_cents=500000, day=5, start=start, account=chk
+    )  # receita: ignorada
+    recurrences.create(
+        conn,
+        description="Seguro",
+        amount_cents=-80000,
+        day=15,
+        frequency="yearly",
+        start=date(2026, 6, 15),
+        account=chk,
+    )  # anual em junho: fora do ciclo
+    add(conn, chk, date(2026, 12, 5), -152000, "Aluguel dez", recurrence_id=aluguel.id)
+    add(conn, card, date(2026, 12, 8), -5590, "Netflix", recurrence_id=netflix.id)
+    add(conn, card, date(2026, 12, 9), -10000, "Mercado", "mercado")
+    add(conn, chk, date(2026, 12, 10), -7000, "Pix avulso")  # fora
+    lim = budget.monthly_limit(conn, TODAY)
+    assert lim.card_cents == 5590 + 10000  # Netflix conta uma vez, como compra
+    assert lim.recurring_paid_cents == 152000  # valor real pago, não o previsto
+    assert lim.recurring_reserved_cents == 40000 + 9990
+    assert lim.spent_cents == 5590 + 10000 + 152000 + 40000 + 9990

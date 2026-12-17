@@ -317,10 +317,14 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 - **Por cartão:** fatura atual (a aberta, que recebe as compras de hoje), fechada a pagar (se
   houver) e próximas faturas (parcelas e recorrências já assumidas). Só valores certos, via
   `projection.card_overview`.
-- **Limite do ciclo:** valor total definido em `ft orcamento limite`, guardado em `settings`. Conta
-  todas as despesas (cartão e contas) do ciclo da fatura aberta do cartão principal, de um
-  fechamento ao outro; a compra no dia do fechamento já é do ciclo novo. Sem cartão com
-  fechamento, vale o mês do calendário. Transferências não entram. Mostra barra, quanto
+- **Limite do ciclo:** valor total definido em `ft orcamento limite`, guardado em `settings`.
+  - **Ciclo:** o da fatura aberta do cartão principal, de um fechamento ao outro; a compra no dia
+    do fechamento já é do ciclo novo. Sem cartão com fechamento, vale o mês do calendário.
+  - **O que conta:** as compras no cartão (estornos abatem) e as recorrências de gasto do ciclo.
+    Pix avulsos, débitos da conta e transferências ficam fora.
+  - **Recorrências:** as que vencem no ciclo já entram reservadas no início. Quando o pagamento
+    é ligado a elas, a reserva vira o valor real. A recorrência cobrada no cartão conta uma vez
+    só, como compra. Mostra barra, quanto
   resta ou quanto passou; passar do limite deixa o anão preocupado.
 - **Fatura aberta:** passa a somar também as compras já efetivadas no período (lançamento manual,
   OFX), não só as pendentes. Pagamentos de fatura ficam de fora, e um período cuja fatura o banco
