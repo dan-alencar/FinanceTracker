@@ -170,13 +170,26 @@ Outras descobertas que afetam o modelo:
 
 Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corrente inclui as caixinhas (comparar com o app do Nubank); profundidade máxima do histórico (`--days 365`); BB, quando for conectado.
 
+### Notas de implementação do M2
+- **Deduplicação dentro da mesma fonte:** `(fonte, id_externo)` único. Em arquivos, o id é prefixado
+  pela conta. Sem id na fonte (CSV da fatura Nubank), usa-se uma impressão digital
+  `data|valor|descrição|n-ésima ocorrência`, estável ao reimportar períodos sobrepostos. FITIDs
+  repetidos dentro de um mesmo OFX são desambiguados pela ordem (`#2`).
+- **Deduplicação entre fontes diferentes** (o mesmo gasto vindo de CSV e, depois, da Pluggy) **fica
+  para o M3**, com uma heurística de data + valor e confirmação do usuário.
+- **Categorização:** regras do usuário (prioridade crescente) > mapa `provider_category_map`
+  (hierárquico, cai para o grupo pai) > sem categoria. `category_source` registra a origem, e
+  `manual` nunca é sobrescrito.
+- Categorias do tipo `transfer` (entre contas, pagamento de fatura, aplicação e resgate) existem para
+  que relatórios de gasto (M6) as excluam.
+
 ## Roadmap
 
 | Marco | Entrega |
 |---|---|
 | **M0** 🟡 | PoC Pluggy + este ADR revisado com os resultados (Nubank feito; falta a pergunta 5 e o BB) |
 | **M1** ✅ | Reset da `main`; projeto `uv`; núcleo (dinheiro, modelos), SQLite + migrações; CLI `ft add/ls/saldo`; testes |
-| **M2** | Categorias e regras; importação OFX/CSV com deduplicação |
+| **M2** ✅ | Categorias e regras; importação OFX/CSV com deduplicação |
 | **M3** | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
 | **M4** | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
 | **M5** | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |

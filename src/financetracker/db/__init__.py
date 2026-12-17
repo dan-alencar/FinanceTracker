@@ -29,19 +29,39 @@ def latest_version() -> int:
     return len(_migrations())
 
 
+class MigrationError(RuntimeError):
+    pass
+
+
 def migrate(conn: sqlite3.Connection) -> int:
-    """Aplica as migrações pendentes, cada uma numa transação. Retorna a versão final."""
+    """Aplica as migrações pendentes, cada uma numa transação. Retorna a versão final.
+
+    Segue o procedimento do SQLite para alterar schema: chaves estrangeiras desligadas
+    durante a migração (permite recriar tabelas) e `foreign_key_check` antes do COMMIT.
+    """
     current = conn.execute("PRAGMA user_version").fetchone()[0]
-    for version, sql in _migrations():
-        if version <= current:
-            continue
-        try:
-            conn.executescript(f"BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;")
-        except sqlite3.Error:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-        current = version
+    pending = [(v, sql) for v, sql in _migrations() if v > current]
+    if not pending:
+        return current
+    fk_on = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        for version, sql in pending:
+            try:
+                conn.executescript(f"BEGIN;\n{sql}\nPRAGMA user_version = {version};")
+                violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise MigrationError(
+                        f"migração {version} quebrou chaves estrangeiras: {violations[:5]}"
+                    )
+                conn.execute("COMMIT")
+            except (sqlite3.Error, MigrationError):
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            current = version
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {'ON' if fk_on else 'OFF'}")
     return current
 
 

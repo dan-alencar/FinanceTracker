@@ -10,6 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
+from .rules import Categorizer, register_hit
 from .text import name_key
 
 ACCOUNT_KINDS = {
@@ -67,6 +68,12 @@ class Transaction:
     status: str
     source: str
     note: str | None
+    category_source: str = "none"
+    counterparty: str | None = None
+
+
+CATEGORY_KINDS = {"despesa": "expense", "receita": "income", "transferencia": "transfer"}
+CATEGORY_KIND_LABELS = {"expense": "Despesas", "income": "Receitas", "transfer": "Transferências"}
 
 
 # --------------------------------------------------------------------------- contas
@@ -188,9 +195,9 @@ def list_categories(conn: sqlite3.Connection, kind: str | None = None) -> list[C
 
 
 def create_category(conn: sqlite3.Connection, name: str, kind: str = "expense") -> Category:
-    kind = {"despesa": "expense", "receita": "income"}.get(name_key(kind), kind)
-    if kind not in ("expense", "income"):
-        raise LedgerError("tipo de categoria deve ser 'despesa' ou 'receita'")
+    kind = CATEGORY_KINDS.get(name_key(kind), kind)
+    if kind not in CATEGORY_KINDS.values():
+        raise LedgerError("tipo de categoria deve ser 'despesa', 'receita' ou 'transferencia'")
     try:
         cur = conn.execute(
             "INSERT INTO categories (name, name_key, kind) VALUES (?, ?, ?)",
@@ -228,6 +235,8 @@ def _transaction(row: sqlite3.Row) -> Transaction:
         status=row["status"],
         source=row["source"],
         note=row["note"],
+        category_source=row["category_source"],
+        counterparty=row["counterparty"],
     )
 
 
@@ -245,15 +254,25 @@ def add_transaction(
         raise LedgerError("o valor não pode ser zero")
     if not description.strip():
         raise LedgerError("descrição vazia")
+    if category is not None:
+        category_id, category_source = category.id, "manual"
+    else:  # sem categoria explícita: tenta as regras
+        result = Categorizer(conn).categorize(
+            description=description, amount_cents=amount_cents, account_id=account.id
+        )
+        category_id, category_source = result.category_id, result.source
+        register_hit(conn, result)
     cur = conn.execute(
-        """INSERT INTO transactions (account_id, date, amount_cents, description, category_id, note)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO transactions
+           (account_id, date, amount_cents, description, category_id, category_source, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (
             account.id,
             when.isoformat(),
             amount_cents,
             description.strip(),
-            category.id if category else None,
+            category_id,
+            category_source,
             note,
         ),
     )
@@ -275,9 +294,12 @@ def list_transactions(
     start: date | None = None,
     end: date | None = None,
     search: str | None = None,
+    uncategorized: bool = False,
     limit: int | None = 30,
 ) -> list[Transaction]:
     clauses, params = [], []
+    if uncategorized:
+        clauses.append("t.category_id IS NULL")
     if account:
         clauses.append("t.account_id = ?")
         params.append(account.id)
@@ -332,6 +354,7 @@ def update_transaction(
         changes["description"] = description.strip()
     if category is not _UNSET:
         changes["category_id"] = category.id if category else None  # type: ignore[union-attr]
+        changes["category_source"] = "manual" if category else "none"
     if note is not _UNSET:
         changes["note"] = note
     if changes:

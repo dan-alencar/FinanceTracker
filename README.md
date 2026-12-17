@@ -6,7 +6,7 @@ sincronização com o Nubank e o BB via Open Finance (Meu Pluggy) nos próximos 
 As decisões de arquitetura e o roadmap estão em
 [`docs/adr/0001-app-pessoal-tui-local.md`](docs/adr/0001-app-pessoal-tui-local.md).
 
-> Estado atual: **M1**, núcleo + CLI. A TUI com o mascote vem no M4.
+> Estado atual: **M2**: núcleo, CLI, importação de extratos e regras. A TUI com o mascote vem no M4.
 
 ## Instalação
 
@@ -41,6 +41,33 @@ ft rm 12
 ft conta ls | ft conta padrao "Nubank" | ft categoria ls | ft categoria criar Pets
 ```
 
+### Importar extratos
+
+```bash
+ft importar extrato.ofx -a BB                        # OFX do BB (ou de qualquer banco)
+ft importar NU_2026-12.csv -a nubank                 # CSV da conta Nubank (detectado sozinho)
+ft importar Nubank_2026-12-10.csv -a "cartao nu"     # CSV da fatura Nubank
+ft importar planilha.csv -a BB --simular             # CSV genérico; só mostra, não grava
+```
+
+Reimportar o mesmo arquivo, ou um período que se sobrepõe, não duplica nada. A deduplicação
+usa o id do banco (FITID, Identificador) ou, quando o arquivo não tem id, uma impressão
+digital de data + valor + descrição. Linhas de saldo são ignoradas.
+
+### Regras de categorização
+
+```bash
+ft ls -s                                             # o que ficou sem categoria
+ft regra criar ifood -c alimentacao                  # descrição contém "ifood" (sem acento/caixa)
+ft regra criar "^PIX .*ALUGUEL" --regex -c moradia --prioridade 10
+ft regra criar maria --campo contraparte -c lazer --saida
+ft regra ls | ft regra rm 3 | ft regra aplicar [--todas]
+```
+
+Ordem de decisão: **regras do usuário → categoria informada pelo banco (Pluggy) → sem categoria**.
+Categoria escolhida à mão (`ft add -c`, `ft editar -c`) nunca é alterada por regras. Categorias
+do tipo *transferência* (pagamento de fatura, aplicação, entre contas) não contam como gasto.
+
 Valores aceitam `35,90`, `35.90`, `1.234,56` ou `R$ 1.234,56`. Datas aceitam `hoje`, `ontem`,
 `dd/mm` (ano atual, ou o anterior se a data cair no futuro), `dd/mm/aa`, `dd/mm/aaaa` e `aaaa-mm-dd`.
 
@@ -66,6 +93,8 @@ src/financetracker/
   dates.py      "ontem", "15/12" -> date
   db/           conexão SQLite + migrações numeradas (migrations/NNNN_*.sql)
   ledger.py     serviços do núcleo (contas, categorias, lançamentos)
+  rules.py      regras de categorização + tradução das categorias da Pluggy
+  importing/    leitores OFX/CSV e pipeline (deduplicar → categorizar → gravar)
   cli.py        comandos `ft` (Typer + Rich)
 poc/            prova de conceito do Meu Pluggy (M0)
 tests/

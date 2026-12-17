@@ -95,3 +95,48 @@ def test_ls_period_filter(setup):
     ft("add", "20", "recente")
     r = ft("ls", "--de", today)
     assert "recente" in r.output and "antigo" not in r.output
+
+
+def test_importar_and_rules_flow(setup):
+    from pathlib import Path
+
+    fix = Path(__file__).parent / "fixtures"
+    r = ft("importar", str(fix / "nubank_conta.csv"), "-a", "nubank", "--simular")
+    assert r.exit_code == 0 and "simulação" in r.output and "3 novo(s)" in r.output
+    assert "nenhum lançamento" in ft("ls").output
+
+    r = ft("importar", str(fix / "nubank_conta.csv"), "-a", "nubank")
+    assert "3 novo(s), 0 já existia(m)" in r.output and "3 sem categoria" in r.output
+    r = ft("importar", str(fix / "nubank_conta.csv"), "-a", "nubank")
+    assert "0 novo(s), 3 já existia(m)" in r.output
+
+    r = ft("regra", "criar", "ifood", "-c", "alim")
+    assert r.exit_code == 0 and "aplicada a 1 lançamento" in r.output
+    r = ft("regra", "criar", "rdb", "-c", "aplicacao", "--saida")
+    assert "saídas" in r.output
+    assert "Aplicação e resgate" in ft("ls").output
+    out = ft("ls", "-s").output
+    assert "Transferência recebida" in out and "iFood" not in out
+    assert "ifood" in ft("regra", "ls").output
+    assert ft("regra", "rm", "1").exit_code == 0
+    assert ft("regra", "rm", "1").exit_code == 1
+    assert "0 lançamento(s) recategorizado(s)" in ft("regra", "aplicar").output
+
+
+def test_importar_card_file_into_checking_asks(setup):
+    from pathlib import Path
+
+    f = Path(__file__).parent / "fixtures" / "nubank_cartao.csv"
+    r = ft("importar", str(f), input="n\n")  # conta padrão é corrente
+    assert r.exit_code == 1 and "fatura de cartão" in r.output
+    r = ft("importar", str(f), "-a", "cartao")
+    assert r.exit_code == 0 and "4 novo(s)" in r.output
+
+
+def test_importar_errors(setup, tmp_path):
+    bad = tmp_path / "x.csv"
+    bad.write_text("a,b\n1,2\n")
+    r = ft("importar", str(bad))
+    assert r.exit_code == 1 and "coluna de data" in r.output
+    r = ft("regra", "criar", "(", "-c", "lazer", "--regex")
+    assert r.exit_code == 1 and "expressão regular" in r.output

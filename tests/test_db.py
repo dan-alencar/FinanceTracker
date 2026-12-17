@@ -15,7 +15,7 @@ def test_fresh_db_is_fully_migrated(conn):
 def test_migrate_is_idempotent(conn):
     v = migrate(conn)
     assert migrate(conn) == v
-    assert conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 18
+    assert conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 21
 
 
 def test_file_permissions(tmp_path):
@@ -48,3 +48,31 @@ def test_constraints(conn):
     _insert(conn, source="pluggy", external_id="abc")
     with pytest.raises(sqlite3.IntegrityError):
         _insert(conn, when="2026-01-02", source="pluggy", external_id="abc")
+
+
+def test_upgrade_from_v1_keeps_data(tmp_path):
+    from importlib import resources
+
+    path = tmp_path / "v1.db"
+    raw = sqlite3.connect(path)
+    sql = (resources.files("financetracker.db") / "migrations" / "0001_inicial.sql").read_text()
+    raw.executescript(sql + "\nPRAGMA user_version = 1;")
+    raw.execute(
+        "INSERT INTO accounts (name, name_key, kind) VALUES ('Nubank', 'nubank', 'checking')"
+    )
+    raw.execute(
+        "INSERT INTO transactions (account_id, date, amount_cents, description, category_id) "
+        "VALUES (1, '2026-12-01', -100, 'almoço', 1), (1, '2026-12-02', -200, 'x', NULL)"
+    )
+    raw.commit()
+    raw.close()
+
+    conn = connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == latest_version()
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    rows = conn.execute(
+        "SELECT t.description, c.name, t.category_source FROM transactions t "
+        "LEFT JOIN categories c ON c.id = t.category_id ORDER BY t.id"
+    ).fetchall()
+    assert [tuple(r) for r in rows] == [("almoço", "Alimentação", "manual"), ("x", None, "none")]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
