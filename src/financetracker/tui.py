@@ -32,7 +32,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import installments, ledger, recurrences, rules
+from . import budget, goals, installments, ledger, projection, recurrences, rules
 from .db import connect
 from .mascot import COLORS, SPRITES, Mood, mood_for, snapshot
 from .money import format_brl
@@ -78,6 +78,18 @@ class Mascot(Static):
         width = max(len(line) for line in sprite.splitlines())
         body = "\n".join(line.ljust(width) for line in sprite.splitlines())
         self.update(Text(body, style=f"bold {COLORS[self.mood]}"))
+
+
+NBSP = "\u00a0"  # o Textual descarta espaços comuns nas bordas de trechos com estilo
+
+
+def _pad(text: str, width: int, *, right: bool = False) -> str:
+    text = text[:width]
+    return text.rjust(width, NBSP) if right else text.ljust(width, NBSP)
+
+
+def _sep(text: str) -> str:
+    return text.replace(" ", NBSP)
 
 
 def _money_text(cents: int) -> Text:
@@ -186,6 +198,10 @@ class FinanceApp(App):
                     yield Static(id="bills")
                 with TabPane("Recorrentes", id="tab-rec"), VerticalScroll():
                     yield Static(id="recurrences")
+                with TabPane("Mês", id="tab-month"), VerticalScroll():
+                    yield Static(id="month")
+                with TabPane("Projeção", id="tab-proj"), VerticalScroll():
+                    yield Static(id="projection")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -218,11 +234,14 @@ class FinanceApp(App):
     # ------------------------------------------------------------------ dados
 
     def refresh_all(self) -> None:
+        recurrences.match(self.conn)  # lançamentos manuais também quitam recorrências
         self._fill_table("#table-all", search=self.filter_text or None)
         self._fill_table("#table-uncat", uncategorized=True)
         self._render_balances()
         self._render_bills()
         self._render_recurrences()
+        self._render_month()
+        self._render_projection()
         self.update_mood()
 
     def _fill_table(self, table_id: str, **filters) -> None:
@@ -320,10 +339,10 @@ class FinanceApp(App):
         for rec in recs:
             st = recurrences.status(self.conn, rec, today=today)
             text.append(
-                format_brl(rec.amount_cents).rjust(14, "\u00a0"),  # Textual come espaço inicial
+                _pad(format_brl(rec.amount_cents), 14, right=True),
                 style="green" if rec.amount_cents > 0 else "red",
             )
-            text.append(f"  {rec.description:<24}", style="bold")
+            text.append(NBSP * 2 + _pad(rec.description, 24), style="bold")
             text.append(f"  {rec.frequency_label}, dia {rec.day}", style="dim")
             if st.overdue:
                 text.append(f"  atrasado desde {st.overdue[0].strftime('%d/%m')}", style="red")
@@ -333,6 +352,92 @@ class FinanceApp(App):
                 text.append(f"  próximo {st.next_due.strftime('%d/%m')} ({days} d)", style=style)
             text.append("\n")
         self.query_one("#recurrences", Static).update(text)
+
+    def _render_month(self) -> None:
+        month = date.today().strftime("%Y-%m")
+        s = budget.summary(self.conn, month)
+        text = Text()
+        text.append(f"{month[5:]}/{month[:4]}", style="bold")
+        for label, cents in (
+            ("receitas", s.income_cents),
+            ("despesas", -s.expense_cents),
+            ("saldo do mês", s.net_cents),
+        ):
+            text.append(_sep(f"   {label} "))
+            text.append_text(_money_text(cents))
+        text.append("\n\n")
+        for ln in s.lines:
+            if ln.kind == "income":
+                continue
+            text.append(_pad(ln.name, 22), style="dim" if ln.category_id is None else "")
+            text.append(_pad(format_brl(ln.total_cents), 14, right=True))
+            if ln.budget_cents:
+                pct = ln.used_pct or 0
+                color = "green" if pct < 80 else "yellow" if pct <= 100 else "red"
+                filled = min(20, round(pct / 5))
+                text.append(NBSP * 2 + "█" * filled, style=color)
+                text.append("░" * (20 - filled), style="dim")
+                text.append(_sep(f" {pct:.0f}% de {format_brl(ln.budget_cents)}"), style=color)
+            text.append("\n")
+        if s.transfers_cents:
+            moved = format_brl(s.transfers_cents)
+            text.append(_sep(f"\ntransferências entre contas, fora do gasto: {moved}"), style="dim")
+            text.append("\n")
+        gs = goals.list_all(self.conn)
+        if gs:
+            text.append("\nMetas\n", style="bold")
+            for g in gs:
+                pr = goals.progress(self.conn, g)
+                filled = min(20, round(pr.pct / 5))
+                text.append(_pad(g.name, 22))
+                text.append(_pad(format_brl(pr.saved_cents), 14, right=True))
+                text.append(NBSP * 2 + "█" * filled, style="green" if pr.done else "cyan")
+                text.append("░" * (20 - filled), style="dim")
+                text.append(_sep(f" {pr.pct:.0f}% de {format_brl(g.target_cents)}"))
+                details = []
+                if g.deadline:
+                    details.append(f"prazo {g.deadline.strftime('%m/%Y')}")
+                if pr.monthly_needed_cents:
+                    details.append(f"guardar {format_brl(pr.monthly_needed_cents)}/mês")
+                if pr.done:
+                    details.append("concluída ✔")
+                if details:
+                    text.append("\n" + _sep("  " + " · ".join(details)), style="dim")
+                text.append("\n")
+        self.query_one("#month", Static).update(text)
+
+    def _render_projection(self) -> None:
+        p = projection.project(self.conn, days=90)
+        text = Text()
+        text.append(_sep("Disponível hoje "), style="bold")
+        text.append_text(_money_text(p.opening_cents))
+        text.append(_sep("   em 90 dias "))
+        text.append_text(_money_text(p.closing_cents))
+        text.append("\n\n")
+        values = [b for _, b in p.balances]
+        width = max(20, min(91, (self.query_one("#projection").size.width or 62) - 2))
+        color = "red" if p.first_negative else "green"
+        text.append(projection.sparkline(values, width=width), style=color)
+        low_day, low = p.lowest
+        low_txt = f"menor saldo {format_brl(low)} em {low_day.strftime('%d/%m')}"
+        text.append("\n" + _sep(low_txt), style="dim")
+        if p.first_negative:
+            neg = f"fica negativo a partir de {p.first_negative.strftime('%d/%m')}"
+            text.append("\n" + _sep(neg), style="bold red")
+        text.append("\n\n")
+        running = dict(p.balances)
+        for e in p.events:
+            text.append(e.date.strftime("%d/%m"))
+            text.append(
+                _pad(format_brl(e.amount_cents), 16, right=True),
+                style="green" if e.amount_cents > 0 else "red",
+            )
+            text.append(NBSP * 2 + _pad(e.description, 38))
+            text.append(_pad(format_brl(running[e.date]), 14, right=True), style="dim")
+            text.append("\n")
+        if not p.events:
+            text.append("Sem eventos: cadastre recorrências (ft recorrente sugerir).", style="dim")
+        self.query_one("#projection", Static).update(text)
 
     def update_mood(self, *, idle: bool = False) -> None:
         mood = mood_for(snapshot(self.conn), syncing=self.syncing, idle=idle)

@@ -247,6 +247,33 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 - **TUI:** marcadores ⇄ (transferência) e ↻ (recorrência); próximas faturas na aba Faturas;
   aba Recorrentes. O anão fica preocupado com recorrência atrasada.
 
+### Notas de implementação do M6
+- **Resumo do mês** (`ft resumo`):
+  - o gasto inclui lançamentos efetivados e pendentes; estornos abatem na mesma categoria;
+  - transferências (tipo `transfer` ou com `transfer_id`) nunca contam como gasto nem receita.
+    O valor movido aparece à parte;
+  - `--meses N` compara receitas e despesas mês a mês.
+- **Orçamento** (tabela `budgets`): um limite por categoria de despesa, que vale para todo mês
+  (`*`) ou só para um mês (`AAAA-MM`); o do mês vence o geral.
+- **Metas** (`goals`, `goal_contributions`): o progresso vem do saldo de uma conta vinculada (por
+  exemplo, a reserva) ou dos aportes manuais. Com prazo, mostra quanto guardar por mês.
+- **Investimentos:** são contas do tipo `investment`, e aporte e resgate são transferências.
+  `ft investimento atualizar CONTA VALOR` grava a diferença como "Rendimento" ou
+  "Desvalorização" (categoria Rendimentos) e registra um `balance_snapshot`, de modo que o saldo
+  continua vindo do livro-razão. As caixinhas da Pluggy (`automaticallyInvestedBalance`) aparecem
+  só como informação.
+- **Projeção** (`ft projecao`, aba Projeção): parte do saldo das contas líquidas (corrente,
+  poupança, dinheiro) e soma, dia a dia:
+  - recorrências não pagas; as atrasadas entram hoje;
+  - faturas nos vencimentos: fechadas e não pagas (`card_bills`), mais as previstas (pendentes,
+    parcelas e recorrências lançadas no cartão);
+  - cartão sem dados do banco: o saldo devedor vence na próxima data de vencimento;
+  - crédito de pagamento adiantado abate a fatura seguinte;
+  - cada fatura sai da conta que pagou a anterior ou, sem histórico, da conta padrão.
+- **Conciliação de recorrências:** roda também em `ft add` e a cada atualização da TUI, para que
+  um pagamento lançado à mão quite a recorrência.
+- **Anão preocupado** também quando o orçamento estoura ou a projeção fica negativa em 30 dias.
+
 ## Roadmap
 
 | Marco | Entrega |
@@ -257,5 +284,5 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 | **M3** ✅ | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
 | **M4** ✅ | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
 | **M5** ✅ | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |
-| **M6** | Projeção de fluxo de caixa; orçamento mensal; metas; investimentos |
+| **M6** ✅ | Projeção de fluxo de caixa; orçamento mensal; metas; investimentos |
 | **M7** | Backup rotativo, config, polimento, empacotamento (`uv tool install`) |
