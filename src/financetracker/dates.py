@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 from datetime import date, timedelta
 
 
@@ -56,3 +57,12 @@ def format_date(d: date | str) -> str:
     if isinstance(d, str):
         d = date.fromisoformat(d)
     return d.strftime("%d/%m/%Y")
+
+
+def add_months(d: date, months: int, *, day: int | None = None) -> date:
+    """Soma meses mantendo o dia (ou `day`), limitado ao último dia do mês."""
+    total = d.year * 12 + (d.month - 1) + months
+    year, month = divmod(total, 12)
+    month += 1
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day or d.day, last))

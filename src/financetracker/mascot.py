@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 
+from . import recurrences
+
 
 class Mood(Enum):
     HAPPY = "contente"
@@ -28,6 +30,7 @@ class Snapshot:
     sync_error: bool = False
     consent_days_left: int | None = None
     has_data: bool = True
+    overdue_recurrences: int = 0
 
 
 UNCATEGORIZED_WORRY = 20
@@ -43,6 +46,7 @@ def mood_for(s: Snapshot, *, syncing: bool = False, idle: bool = False) -> Mood:
         or s.sync_error
         or (s.consent_days_left is not None and s.consent_days_left <= 15)
         or s.uncategorized >= UNCATEGORIZED_WORRY
+        or s.overdue_recurrences > 0
     )
     if worried:
         return Mood.WORRIED
@@ -74,12 +78,18 @@ def snapshot(conn: sqlite3.Connection, *, today: date | None = None) -> Snapshot
         if r["consent_expires_at"]
     ]
     has_data = conn.execute("SELECT EXISTS (SELECT 1 FROM transactions)").fetchone()[0] == 1
+    overdue = sum(
+        1
+        for rec in recurrences.list_all(conn)
+        if recurrences.status(conn, rec, today=today).overdue
+    )
     return Snapshot(
         negative_accounts=negative,
         uncategorized=uncategorized,
         sync_error=any(r["last_sync_error"] for r in items),
         consent_days_left=min(consent_days) if consent_days else None,
         has_data=has_data,
+        overdue_recurrences=overdue,
     )
 
 

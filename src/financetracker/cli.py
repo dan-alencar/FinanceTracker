@@ -13,11 +13,12 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import importing, ledger, pluggy, rules
+from . import importing, installments, ledger, pluggy, recurrences, rules, transfers
 from .config import db_path
 from .dates import DateError, format_date, parse_date
 from .db import connect
 from .money import MoneyError, format_brl, parse_brl
+from .reconcile import ReconcileReport, reconcile
 
 app = typer.Typer(
     help="FinanceTracker: suas finanças no terminal.",
@@ -31,10 +32,12 @@ conta_app = typer.Typer(
 categoria_app = typer.Typer(help="Gerenciar categorias.")
 regra_app = typer.Typer(help="Regras de categorização automática.")
 pluggy_app = typer.Typer(help="Conexões com bancos via Open Finance (Meu Pluggy).")
+recorrente_app = typer.Typer(help="Contas fixas, assinaturas e salário (recorrências).")
 app.add_typer(conta_app, name="conta")
 app.add_typer(categoria_app, name="categoria")
 app.add_typer(regra_app, name="regra")
 app.add_typer(pluggy_app, name="pluggy")
+app.add_typer(recorrente_app, name="recorrente")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -56,6 +59,7 @@ def handle_errors(fn):
             rules.RuleError,
             importing.ImportError_,
             pluggy.PluggyError,
+            recurrences.RecurrenceError,
         ) as exc:
             err_console.print(f"[bold red]✘[/] {exc}")
             raise typer.Exit(1) from None
@@ -313,6 +317,10 @@ def listar(
     table.add_column("conta", style="dim")
     for t in txs:
         desc = t.description + (f" [dim]({t.note})[/]" if t.note else "")
+        if t.transfer_id:
+            desc = "[cyan]⇄[/] " + desc
+        if t.recurrence_id:
+            desc = "[magenta]↻[/] " + desc
         status = "" if t.status == "posted" else f" [yellow]{t.status}[/]"
         table.add_row(
             str(t.id),
@@ -459,6 +467,8 @@ def importar(
                 "  [dim]revise com [bold]ft ls -s[/] e crie regras com "
                 "[bold]ft regra criar TEXTO -c CATEGORIA[/][/]"
             )
+    if result.inserted and not simular:
+        _print_reconcile(reconcile(conn))
 
 
 # --------------------------------------------------------------------------- regras
@@ -670,6 +680,8 @@ def sync(
                 console.print(
                     f"    [dim]caixinhas/aplicação automática: {format_brl(a.invested_cents)}[/]"
                 )
+    if report.reconcile:
+        _print_reconcile(report.reconcile)
     _consent_warnings(conn)
     if not report.ok:
         raise typer.Exit(1)
@@ -725,6 +737,269 @@ def faturas(
                     format_brl(b["paid_cents"]),
                 )
             console.print(table)
+        upcoming = [f for f in installments.bill_forecasts(conn) if f.account_id == card.id]
+        if upcoming:
+            console.print(
+                "  [bold]próximas faturas[/] [dim](compras pendentes + parcelas já assumidas)[/]"
+            )
+            table = Table(box=None, header_style="bold")
+            for col in ("vencimento", "pendentes", "parcelas", "previsto"):
+                table.add_column(col, justify="left" if col == "vencimento" else "right")
+            for f in upcoming:
+                table.add_row(
+                    format_date(f.due_date),
+                    format_brl(f.pending_cents) if f.pending else "[dim]—[/]",
+                    f"{format_brl(f.installments_cents)} [dim]({f.installments})[/]"
+                    if f.installments
+                    else "[dim]—[/]",
+                    f"[bold]{format_brl(f.total_cents)}[/]",
+                )
+            console.print(table)
+
+
+# --------------------------------------------------------------------------- M5
+
+
+def _print_reconcile(r: ReconcileReport) -> None:
+    if r.transfers:
+        extra = f" ({r.bill_payments} pagamento(s) de fatura)" if r.bill_payments else ""
+        console.print(f"[cyan]⇄[/] {r.transfers} transferência(s) entre contas vinculada(s){extra}")
+    if r.recurrences:
+        console.print(f"[magenta]↻[/] {r.recurrences} lançamento(s) ligados a recorrências")
+    if r.ambiguous_transfers:
+        console.print(
+            f"[dim]{r.ambiguous_transfers} possível(is) transferência(s) ambígua(s): "
+            "vincule à mão com ft vincular ID ID[/]"
+        )
+
+
+@app.command()
+@handle_errors
+def transferir(
+    valor: Annotated[str, typer.Argument(help="Valor transferido (ex.: 500 ou 1.234,56).")],
+    de: Annotated[str, typer.Option("--de", help="Conta de origem.")],
+    para: Annotated[str, typer.Option("--para", help="Conta de destino (cartão = pagar fatura).")],
+    data: Annotated[str | None, typer.Option("--data", "-d")] = None,
+    descricao: Annotated[str | None, typer.Option("--desc", help="Descrição.")] = None,
+) -> None:
+    """Lança uma transferência entre contas próprias (não conta como gasto)."""
+    conn = _conn()
+    out_tx, in_tx = transfers.transfer(
+        conn,
+        source=ledger.find_account(conn, de),
+        target=ledger.find_account(conn, para),
+        amount_cents=parse_brl(valor),
+        when=parse_date(data),
+        description=descricao,
+    )
+    console.print(
+        f"[green]✔[/] [cyan]⇄[/] #{out_tx.id} {out_tx.account_name} {_money(out_tx.amount_cents)}"
+        f" → #{in_tx.id} {in_tx.account_name} {_money(in_tx.amount_cents)}"
+        f"  [dim]{in_tx.category_name}[/]"
+    )
+
+
+@app.command()
+@handle_errors
+def vincular(
+    id1: Annotated[int, typer.Argument(help="Lançamento de saída ou entrada.")],
+    id2: Annotated[int, typer.Argument(help="A outra ponta, em outra conta.")],
+) -> None:
+    """Marca dois lançamentos existentes como as pontas de uma transferência."""
+    conn = _conn()
+    transfers.link(conn, id1, id2)
+    tx = ledger.get_transaction(conn, id1)
+    console.print(f"[green]✔[/] [cyan]⇄[/] #{id1} e #{id2} vinculados como {tx.category_name}")
+
+
+@app.command()
+@handle_errors
+def desvincular(tx_id: Annotated[int, typer.Argument(help="Qualquer uma das pontas.")]) -> None:
+    """Desfaz uma transferência vinculada (as pontas ficam sem categoria)."""
+    n = transfers.unlink(_conn(), tx_id)
+    console.print(f"[green]✔[/] {n} lançamento(s) desvinculado(s); categorize-os com ft editar")
+
+
+@app.command()
+@handle_errors
+def conciliar() -> None:
+    """Vincula transferências óbvias e liga lançamentos às recorrências."""
+    r = reconcile(_conn())
+    if not (r.changed or r.ambiguous_transfers):
+        console.print("[dim]nada novo para conciliar[/]")
+    _print_reconcile(r)
+
+
+@app.command()
+@handle_errors
+def parcelas(
+    conta: Annotated[str | None, typer.Option("--conta", "-a", help="Cartão.")] = None,
+) -> None:
+    """Parcelas futuras de compras parceladas (já assumidas, ainda não lançadas)."""
+    conn = _conn()
+    account = ledger.find_account(conn, conta) if conta else None
+    items = installments.future_installments(conn, account_id=account.id if account else None)
+    if not items:
+        console.print("[dim]nenhuma parcela futura[/]")
+        return
+    table = Table(box=None, header_style="bold")
+    for col in ("previsto", "parcela", "valor", "descrição"):
+        table.add_column(col, justify="right" if col in ("valor", "parcela") else "left")
+    for f in items:
+        table.add_row(
+            format_date(f.date), f"{f.n}/{f.total}", _money(f.amount_cents), f.description
+        )
+    console.print(table)
+    total = sum(f.amount_cents for f in items)
+    console.print(f"[dim]{len(items)} parcela(s) · total[/] {_money(total, signed=True)}")
+
+
+# --------------------------------------------------------------------------- recorrências
+
+
+def _rec_category(conn: sqlite3.Connection, rec: recurrences.Recurrence) -> str:
+    if not rec.category_id:
+        return "[dim]—[/]"
+    return next((c.name for c in ledger.list_categories(conn) if c.id == rec.category_id), "?")
+
+
+@recorrente_app.command("criar")
+@handle_errors
+def recorrente_criar(
+    descricao: Annotated[str, typer.Argument(help="Ex.: Aluguel, Netflix, Salário.")],
+    valor: Annotated[str, typer.Argument(help="Valor: 1500 (saída) ou +5000 (entrada).")],
+    dia: Annotated[int, typer.Option("--dia", help="Dia do mês (semanal: 0=seg ... 6=dom).")],
+    frequencia: Annotated[
+        str, typer.Option("--frequencia", "-f", help="mensal, semanal ou anual.")
+    ] = "mensal",
+    a_cada: Annotated[int, typer.Option("--a-cada", help="A cada N períodos.")] = 1,
+    conta: Annotated[str | None, typer.Option("--conta", "-a")] = None,
+    categoria: Annotated[str | None, typer.Option("--categoria", "-c")] = None,
+    receita: Annotated[bool, typer.Option("--receita", "-r")] = False,
+    inicio: Annotated[str | None, typer.Option("--inicio", help="Data inicial.")] = None,
+    ate: Annotated[str | None, typer.Option("--ate", help="Data final (opcional).")] = None,
+    padrao: Annotated[
+        str | None,
+        typer.Option(
+            "--padrao", "-p", help="Trecho da descrição no extrato (padrão: a descrição)."
+        ),
+    ] = None,
+    tolerancia: Annotated[
+        int, typer.Option("--tolerancia", help="Variação aceita no valor, em %.")
+    ] = 15,
+) -> None:
+    """Cadastra uma recorrência. Ex.: ft recorrente criar Aluguel 1500 --dia 5 -c moradia"""
+    conn = _conn()
+    if frequencia not in recurrences.FREQUENCIES:
+        raise recurrences.RecurrenceError("frequência deve ser mensal, semanal ou anual")
+    category = ledger.find_category(conn, categoria) if categoria else None
+    rec = recurrences.create(
+        conn,
+        description=descricao,
+        amount_cents=_signed_amount(valor, receita=receita, category=category),
+        day=dia,
+        frequency=recurrences.FREQUENCIES[frequencia],
+        interval=a_cada,
+        account=ledger.find_account(conn, conta) if conta else None,
+        category=category,
+        start=parse_date(inicio) if inicio else None,
+        end=parse_date(ate) if ate else None,
+        pattern=padrao,
+        tolerance_pct=tolerancia,
+    )
+    matched = recurrences.match(conn)
+    console.print(
+        f"[green]✔[/] recorrência {rec.id}: [bold]{rec.description}[/] "
+        f"{_money(rec.amount_cents)} {rec.frequency_label}, dia {rec.day}"
+        + (f" · {matched} lançamento(s) já ligados" if matched else "")
+    )
+
+
+@recorrente_app.command("ls")
+@handle_errors
+def recorrente_ls() -> None:
+    """Recorrências com o último pagamento, o próximo vencimento e atrasos."""
+    conn = _conn()
+    recs = recurrences.list_all(conn)
+    if not recs:
+        console.print("[dim]nenhuma recorrência; tente [bold]ft recorrente sugerir[/][/]")
+        return
+    table = Table(box=None, header_style="bold")
+    for col in ("id", "descrição", "valor", "frequência", "categoria", "último", "próximo"):
+        table.add_column(col, justify="right" if col in ("id", "valor") else "left")
+    for rec in recs:
+        st = recurrences.status(conn, rec)
+        nxt = format_date(st.next_due) if st.next_due else "[dim]—[/]"
+        if st.overdue:
+            nxt = f"[red]atrasado desde {format_date(st.overdue[0])}[/]"
+        table.add_row(
+            str(rec.id),
+            rec.description,
+            _money(rec.amount_cents),
+            f"{rec.frequency_label}, dia {rec.day}",
+            _rec_category(conn, rec),
+            format_date(st.last_paid) if st.last_paid else "[dim]nunca[/]",
+            nxt,
+        )
+    console.print(table)
+    monthly = sum(r.amount_cents for r in recs if r.frequency == "monthly" and r.interval == 1)
+    console.print(f"[dim]saldo mensal das recorrências:[/] {_money(monthly, signed=True)}")
+
+
+@recorrente_app.command("rm")
+@handle_errors
+def recorrente_rm(rec_id: int) -> None:
+    """Remove uma recorrência (os lançamentos ficam)."""
+    rec = recurrences.delete(_conn(), rec_id)
+    console.print(f"[green]✔[/] recorrência {rec.description} removida")
+
+
+@recorrente_app.command("sugerir")
+@handle_errors
+def recorrente_sugerir(
+    aceitar: Annotated[
+        str | None,
+        typer.Option("--aceitar", help="Números das sugestões a cadastrar: 1,3,4 ou 'todas'."),
+    ] = None,
+) -> None:
+    """Procura no histórico gastos e entradas que se repetem todo mês."""
+    conn = _conn()
+    found = recurrences.suggest(conn)
+    if not found:
+        console.print("[dim]nenhum padrão mensal novo encontrado nos últimos 6 meses[/]")
+        return
+    if aceitar:
+        if aceitar.strip().lower() == "todas":
+            picks = list(range(1, len(found) + 1))
+        else:
+            try:
+                picks = [int(x) for x in aceitar.replace(" ", "").split(",") if x]
+            except ValueError:
+                raise recurrences.RecurrenceError("use números separados por vírgula") from None
+        for n in picks:
+            if not 1 <= n <= len(found):
+                raise recurrences.RecurrenceError(f"sugestão {n} não existe")
+        for n in picks:
+            rec = recurrences.accept(conn, found[n - 1])
+            console.print(f"[green]✔[/] {rec.description} {_money(rec.amount_cents)} dia {rec.day}")
+        return
+    accounts = {a.id: a.name for a in ledger.list_accounts(conn, include_archived=True)}
+    table = Table(box=None, header_style="bold")
+    for col in ("nº", "descrição", "valor típico", "dia", "meses", "conta"):
+        table.add_column(
+            col, justify="right" if col in ("nº", "valor típico", "dia", "meses") else "left"
+        )
+    for i, sug in enumerate(found, 1):
+        table.add_row(
+            str(i),
+            sug.description,
+            _money(sug.amount_cents),
+            str(sug.day),
+            str(sug.months),
+            accounts.get(sug.account_id, "?"),
+        )
+    console.print(table)
+    console.print("[dim]cadastre com [bold]ft recorrente sugerir --aceitar 1,3[/] (ou 'todas')[/]")
 
 
 def main() -> None:

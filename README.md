@@ -6,7 +6,7 @@ sincronização com o Nubank e o BB via Open Finance (Meu Pluggy) nos próximos 
 As decisões de arquitetura e o roadmap estão em
 [`docs/adr/0001-app-pessoal-tui-local.md`](docs/adr/0001-app-pessoal-tui-local.md).
 
-> Estado atual: **M4**: CLI, importação de extratos, regras, sincronização com a Pluggy e a TUI com o anão.
+> Estado atual: **M5**: CLI, importação de extratos, regras, sincronização com a Pluggy, TUI com o anão, transferências, parcelas futuras e recorrências.
 
 ## Instalação
 
@@ -77,6 +77,24 @@ ft faturas                                           # fatura aberta e faturas f
 ft conta renomear "Nubank Ultravioleta" "Cartão Nu"
 ```
 
+### Transferências, parcelas e recorrências
+
+```bash
+ft transferir 500 --de nubank --para tesouro     # movimento entre contas: não é gasto
+ft transferir 1200 --de nubank --para cartao     # pagamento de fatura (manual)
+ft vincular 812 907 / ft desvincular 812         # juntar/separar duas pontas que já existem
+ft conciliar                                     # vincula pares óbvios e liga recorrências
+ft parcelas                                      # parcelas futuras já assumidas
+ft faturas                                       # inclui as próximas faturas previstas
+ft recorrente sugerir                            # padrões mensais encontrados no histórico
+ft recorrente sugerir --aceitar 1,3
+ft recorrente criar Aluguel 1500 --dia 5 -c moradia --padrao imobiliaria
+ft recorrente ls                                 # último pagamento, próximo vencimento, atrasos
+```
+
+Depois de cada `ft sync` ou `ft importar`, a conciliação roda sozinha: o pagamento da fatura na
+conta corrente e o "pagamento recebido" no cartão viram uma transferência (⇄), não um gasto.
+
 ### Regras de categorização
 
 ```bash
@@ -119,6 +137,9 @@ src/financetracker/
   rules.py      regras de categorização + tradução das categorias da Pluggy
   importing/    leitores OFX/CSV e pipeline (deduplicar → categorizar → gravar)
   pluggy/       cliente da API, conversão (sinal, fuso, moeda) e ft sync
+  transfers.py  pares de transferência (manual e automático)
+  installments.py  parcelas futuras e faturas previstas
+  recurrences.py   recorrências: calendário, conciliação, sugestões
   tui.py        interface Textual
   mascot.py     humor e sprites do anão
   cli.py        comandos `ft` (Typer + Rich)

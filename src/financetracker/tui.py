@@ -17,7 +17,7 @@ from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
     DataTable,
@@ -32,7 +32,7 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import ledger, rules
+from . import installments, ledger, recurrences, rules
 from .db import connect
 from .mascot import COLORS, SPRITES, Mood, mood_for, snapshot
 from .money import format_brl
@@ -182,8 +182,10 @@ class FinanceApp(App):
                     yield DataTable(id="table-all", cursor_type="row", zebra_stripes=True)
                 with TabPane("Sem categoria", id="tab-uncat"):
                     yield DataTable(id="table-uncat", cursor_type="row", zebra_stripes=True)
-                with TabPane("Faturas", id="tab-bills"):
+                with TabPane("Faturas", id="tab-bills"), VerticalScroll():
                     yield Static(id="bills")
+                with TabPane("Recorrentes", id="tab-rec"), VerticalScroll():
+                    yield Static(id="recurrences")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -220,6 +222,7 @@ class FinanceApp(App):
         self._fill_table("#table-uncat", uncategorized=True)
         self._render_balances()
         self._render_bills()
+        self._render_recurrences()
         self.update_mood()
 
     def _fill_table(self, table_id: str, **filters) -> None:
@@ -227,6 +230,10 @@ class FinanceApp(App):
         table.clear()
         for t in ledger.list_transactions(self.conn, limit=ROW_LIMIT, **filters):
             desc = t.description if t.status == "posted" else f"{t.description} ⏳"
+            has_suffix = installments.base_description(t.description) != t.description
+            if t.installment_total and t.installment_total > 1 and not has_suffix:
+                desc = f"{desc} {t.installment_n}/{t.installment_total}"
+            marks = ("⇄ " if t.transfer_id else "") + ("↻ " if t.recurrence_id else "")
             table.add_row(
                 Text(str(t.id), style="dim"),
                 t.date.strftime("%d/%m/%y"),
@@ -235,7 +242,7 @@ class FinanceApp(App):
                     style="green" if t.amount_cents > 0 else "red",
                     justify="right",
                 ),
-                desc[:60],
+                Text.assemble((marks, "cyan"), desc[:60]),
                 t.category_name or Text("—", style="dim"),
                 Text(t.account_name, style="dim"),
                 key=str(t.id),
@@ -261,6 +268,7 @@ class FinanceApp(App):
 
     def _render_bills(self) -> None:
         text = Text()
+        forecasts = installments.bill_forecasts(self.conn)
         cards = [a for a in ledger.list_accounts(self.conn) if a.kind == "credit_card"]
         if not cards:
             text.append("Nenhum cartão cadastrado.", style="dim")
@@ -287,8 +295,44 @@ class FinanceApp(App):
                 if b["charges_cents"]:
                     text.append(f"  encargos {format_brl(b['charges_cents'])}", style="yellow")
                 text.append("\n")
+            upcoming = [f for f in forecasts if f.account_id == card.id]
+            if upcoming:
+                text.append("  próximas faturas (pendentes + parcelas)\n", style="bold")
+                for f in upcoming:
+                    text.append(f"  venc. {f.due_date.strftime('%d/%m/%Y')}  ")
+                    text.append(f"{format_brl(f.total_cents):>14}", style="bold")
+                    text.append(
+                        f"  {f.pending} pendente(s), {f.installments} parcela(s)\n", style="dim"
+                    )
             text.append("\n")
         self.query_one("#bills", Static).update(text)
+
+    def _render_recurrences(self) -> None:
+        text = Text()
+        recs = recurrences.list_all(self.conn)
+        if not recs:
+            text.append(
+                "Nenhuma recorrência.\nft recorrente sugerir  (procura padrões no histórico)\n"
+                "ft recorrente criar Aluguel 1500 --dia 5",
+                style="dim",
+            )
+        today = date.today()
+        for rec in recs:
+            st = recurrences.status(self.conn, rec, today=today)
+            text.append(
+                format_brl(rec.amount_cents).rjust(14, "\u00a0"),  # Textual come espaço inicial
+                style="green" if rec.amount_cents > 0 else "red",
+            )
+            text.append(f"  {rec.description:<24}", style="bold")
+            text.append(f"  {rec.frequency_label}, dia {rec.day}", style="dim")
+            if st.overdue:
+                text.append(f"  atrasado desde {st.overdue[0].strftime('%d/%m')}", style="red")
+            elif st.next_due:
+                days = (st.next_due - today).days
+                style = "yellow" if days <= 3 else "dim"
+                text.append(f"  próximo {st.next_due.strftime('%d/%m')} ({days} d)", style=style)
+            text.append("\n")
+        self.query_one("#recurrences", Static).update(text)
 
     def update_mood(self, *, idle: bool = False) -> None:
         mood = mood_for(snapshot(self.conn), syncing=self.syncing, idle=idle)
@@ -308,7 +352,7 @@ class FinanceApp(App):
         tabs = self.query_one("#tabs", TabbedContent)
         table_id = "#table-uncat" if tabs.active == "tab-uncat" else "#table-all"
         table = self.query_one(table_id, DataTable)
-        if tabs.active == "tab-bills" or table.row_count == 0:
+        if tabs.active not in ("tab-all", "tab-uncat") or table.row_count == 0:
             self.notify("Selecione um lançamento numa das tabelas.", severity="warning")
             return None
         row_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key

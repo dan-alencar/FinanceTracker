@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from .. import ledger
 from ..importing import ParsedStatement, import_statement
+from ..reconcile import ReconcileReport, reconcile
 from ..text import name_key
 from .client import UUID_RE, PluggyClient, PluggyError
 from .mapping import (
@@ -76,6 +77,7 @@ class ItemSync:
 @dataclass
 class SyncReport:
     items: list[ItemSync] = field(default_factory=list)
+    reconcile: ReconcileReport | None = None
 
     @property
     def ok(self) -> bool:
@@ -143,6 +145,7 @@ def sync_all(
                 "UPDATE pluggy_items SET last_sync_error = ? WHERE item_id = ?",
                 (str(exc), row["item_id"]),
             )
+    report.reconcile = reconcile(conn, today=today)
     return report
 
 
@@ -398,6 +401,6 @@ def _drop_stale_pending(
                            note = COALESCE(note, ?) WHERE id = ?""",
                     (row["category_id"], row["category_source"], row["note"], successor["id"]),
                 )
-        conn.execute("DELETE FROM transactions WHERE id = ?", (row["id"],))
+        ledger.delete_transaction(conn, row["id"])  # solta a outra ponta, se for transferência
         removed += 1
     return removed
