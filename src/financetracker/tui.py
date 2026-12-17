@@ -360,6 +360,9 @@ class FinanceApp(App):
                     style="cyan",
                     money=Text(f"≈{format_brl(lim.projected_cents)}", "cyan"),
                 )
+            text.append("\n" + _sep("Avulsos da conta (fora)") + "\n", style="dim")
+            row("  saíram", 0, style="dim", money=Text(format_brl(lim.sporadic_out_cents), "dim"))
+            row("  entraram", 0, style="dim", money=Text(format_brl(lim.sporadic_in_cents), "dim"))
         self.query_one("#balances", Static).update(text)
 
     def _render_bills(self) -> None:
@@ -685,6 +688,9 @@ class FinanceApp(App):
                     upd = sum(a.updated for a in item.accounts)
                     parts.append(f"{item.label or 'conexão'}: {new} novo(s), {upd} atualizado(s)")
             message, severity = "; ".join(parts), ("information" if report.ok else "error")
+            if report.reconcile and report.reconcile.planned:
+                names = ", ".join(p.description for p in report.reconcile.planned)
+                message += f"\n✔ planejado realizado: {names}"
         except PluggyError as exc:
             message, severity = str(exc), "error"
         finally:

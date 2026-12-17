@@ -55,6 +55,8 @@ class CycleLimit:
     recurring: list[RecurringItem] = field(default_factory=list)
     forecast: list[CategoryForecast] = field(default_factory=list)
     card_name: str | None = None
+    sporadic_out_cents: int = 0  # Pix/débitos avulsos da conta no ciclo (fora do limite)
+    sporadic_in_cents: int = 0  # entradas avulsas da conta no ciclo (fora do limite)
 
     @property
     def last_day(self) -> date:
@@ -294,6 +296,21 @@ def forecast(
     return out
 
 
+def account_sporadic(conn: sqlite3.Connection, start: date, end: date) -> tuple[int, int]:
+    """(saídas, entradas) avulsas das contas no ciclo: sem transferências entre contas
+    próprias e sem recorrentes. Informativo: não entra no limite."""
+    r = conn.execute(
+        """SELECT COALESCE(SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents END), 0),
+                  COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents END), 0)
+           FROM transactions t JOIN accounts a ON a.id = t.account_id
+           WHERE a.kind IN ('checking', 'savings', 'cash')
+             AND t.date >= ? AND t.date < ? AND t.status IN ('posted', 'pending')
+             AND t.transfer_id IS NULL AND t.recurrence_id IS NULL""",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()
+    return r[0], r[1]
+
+
 def compute(conn: sqlite3.Connection, today: date | None = None) -> CycleLimit | None:
     limit = budget.get_limit(conn)
     if limit is None:
@@ -304,7 +321,10 @@ def compute(conn: sqlite3.Connection, today: date | None = None) -> CycleLimit |
         "SELECT closing_day FROM accounts WHERE kind = 'credit_card' AND archived = 0 "
         "AND closing_day IS NOT NULL AND due_day IS NOT NULL ORDER BY id LIMIT 1"
     ).fetchone()
+    out, inflow = account_sporadic(conn, start, end)
     return CycleLimit(
+        sporadic_out_cents=out,
+        sporadic_in_cents=inflow,
         start=start,
         end=end,
         limit_cents=limit,

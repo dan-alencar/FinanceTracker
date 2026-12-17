@@ -345,6 +345,18 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   OFX), não só as pendentes. Pagamentos de fatura ficam de fora, e um período cuja fatura o banco
   já informou não é somado de novo.
 
+### Gastos e entradas planejados (migração 0006)
+- **O que são:** valores pontuais cadastrados antes de acontecer (IPVA, viagem, reembolso), com
+  data, conta opcional (padrão: a conta padrão), categoria e padrão de descrição opcionais.
+- **Na projeção:** os pendentes entram na data prevista; os atrasados caem hoje e os do cartão
+  vão para a fatura correspondente. Não mexem no limite do ciclo.
+- **Reconhecimento** (na conciliação após o sync, e ao criar): procura lançamento na conta, até
+  10 dias da data, com valor dentro da tolerância (15%), sem transferência ou recorrência e com
+  o padrão, se houver. Liga ao planejado, que sai da projeção, e avisa no sync.
+  `ft planejado desfazer` volta a pendente e não religa ao mesmo lançamento.
+- **Avulsos da conta:** o limite e o painel mostram, fora da barra, quanto saiu e entrou na conta
+  no ciclo, sem transferências próprias nem recorrentes.
+
 ## Roadmap
 
 | Marco | Entrega |
