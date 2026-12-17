@@ -172,6 +172,54 @@ def list_all(conn: sqlite3.Connection, *, include_inactive: bool = False) -> lis
     return [_row(r) for r in conn.execute(sql + " ORDER BY day, description")]
 
 
+_UNSET = object()
+
+
+def update(
+    conn: sqlite3.Connection,
+    rec_id: int,
+    *,
+    description: str | None = None,
+    amount_cents: int | None = None,
+    day: int | None = None,
+    account: ledger.Account | object | None = _UNSET,
+    pattern: str | None = None,
+    tolerance_pct: int | None = None,
+) -> Recurrence:
+    """Ajusta uma recorrência e refaz as ligações com o extrato (padrão, conta ou valor mudam
+    quais lançamentos a pagam)."""
+    rec = get(conn, rec_id)
+    changes: dict[str, object] = {}
+    if description is not None:
+        if not description.strip():
+            raise RecurrenceError("descrição vazia")
+        changes["description"] = description.strip()
+    if amount_cents is not None:
+        if amount_cents == 0:
+            raise RecurrenceError("o valor não pode ser zero")
+        changes["amount_cents"] = amount_cents
+    if day is not None:
+        if not 1 <= day <= 31:
+            raise RecurrenceError("dia deve estar entre 1 e 31")
+        changes["day"] = day
+    if account is not _UNSET:
+        changes["account_id"] = account.id if isinstance(account, ledger.Account) else None
+    if pattern is not None:
+        key = name_key(pattern)
+        if not key:
+            raise RecurrenceError("padrão vazio")
+        changes["match_pattern"] = key
+    if tolerance_pct is not None:
+        changes["tolerance_pct"] = tolerance_pct
+    if not changes:
+        return rec
+    cols = ", ".join(f"{k} = ?" for k in changes)
+    conn.execute(f"UPDATE recurrences SET {cols} WHERE id = ?", [*changes.values(), rec.id])
+    conn.execute("UPDATE transactions SET recurrence_id = NULL WHERE recurrence_id = ?", (rec.id,))
+    match(conn)
+    return get(conn, rec.id)
+
+
 def delete(conn: sqlite3.Connection, rec_id: int) -> Recurrence:
     rec = get(conn, rec_id)
     conn.execute("UPDATE transactions SET recurrence_id = NULL WHERE recurrence_id = ?", (rec_id,))

@@ -989,6 +989,52 @@ def recorrente_criar(
     )
 
 
+@recorrente_app.command("editar")
+@handle_errors
+def recorrente_editar(
+    rec_id: Annotated[int, typer.Argument(help="Número da recorrência (ft recorrente ls).")],
+    descricao: Annotated[str | None, typer.Option("--descricao", "-d")] = None,
+    valor: Annotated[
+        str | None, typer.Option("--valor", "-v", help="1500 (saída) ou +5000 (entrada).")
+    ] = None,
+    dia: Annotated[int | None, typer.Option("--dia")] = None,
+    conta: Annotated[
+        str | None, typer.Option("--conta", "-a", help="Conta ou cartão que paga; 'qualquer'.")
+    ] = None,
+    padrao: Annotated[
+        str | None, typer.Option("--padrao", "-p", help="Trecho da descrição no extrato.")
+    ] = None,
+    tolerancia: Annotated[int | None, typer.Option("--tolerancia")] = None,
+) -> None:
+    """Ajusta uma recorrência e religa os pagamentos. Ex.: ft recorrente editar 3 -p unimed"""
+    conn = _conn()
+    old = recurrences.get(conn, rec_id)
+    account: object = recurrences._UNSET
+    if conta is not None:
+        account = None if conta.strip().lower() == "qualquer" else ledger.find_account(conn, conta)
+    amount = None
+    if valor is not None:
+        amount = abs(parse_brl(valor)) * (1 if valor.strip().startswith("+") else -1)
+        if old.amount_cents > 0 and not valor.strip().startswith("-"):
+            amount = abs(amount)  # receita continua receita
+    rec = recurrences.update(
+        conn,
+        rec_id,
+        description=descricao,
+        amount_cents=amount,
+        day=dia,
+        account=account,
+        pattern=padrao,
+        tolerance_pct=tolerancia,
+    )
+    st = recurrences.status(conn, rec)
+    paid = f" · último pagamento {format_date(st.last_paid)}" if st.last_paid else ""
+    console.print(
+        f"[green]✔[/] {rec.id}: [bold]{rec.description}[/] {_money(rec.amount_cents)} "
+        f"dia {rec.day}, padrão '{rec.pattern}'{paid}"
+    )
+
+
 @recorrente_app.command("ls")
 @handle_errors
 def recorrente_ls() -> None:
@@ -1280,7 +1326,7 @@ def orcamento_limite(
         )
     )
     console.print(
-        f"  [dim]cartão {format_brl(lim.card_cents)} · recorrentes pagas fora do cartão "
+        f"  [dim]fatura atual {format_brl(lim.card_cents)} · recorrentes pagas fora do cartão "
         f"{format_brl(lim.recurring_paid_cents)} · a vencer no ciclo "
         f"{format_brl(lim.recurring_reserved_cents)}[/]"
     )

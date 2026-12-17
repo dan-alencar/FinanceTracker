@@ -165,9 +165,11 @@ def test_tui_side_panel_limit(db_file):
 
     _seed(db_file)
     conn = connect(db_file)
-    budget.set_limit(
-        conn, 1000
-    )  # R$ 10: a compra de 12,00 no cartão passa; o iFood da conta não conta
+    conn.execute("UPDATE accounts SET closing_day = 3, due_day = 10 WHERE kind = 'credit_card'")
+    conn.execute("UPDATE transactions SET status = 'pending' WHERE amount_cents = -1200")
+    ledger.set_default_account(conn, "nubank")
+    # R$ 10: a compra de 12,00 no cartão passa; o iFood da conta não conta
+    budget.set_limit(conn, 1000)
     conn.close()
 
     async def scenario():
@@ -177,8 +179,7 @@ def test_tui_side_panel_limit(db_file):
             panel = str(app.query_one("#balances").render()).replace("\xa0", " ")
             assert "R$ 12,00 de R$ 10,00" in panel and "passou" in panel and "120%" in panel
             assert "recorrentes" in panel
-            first = date.today().replace(day=1).strftime("%d/%m")
-            assert f"Limite {first}" in panel  # sem fechamento no cartão: mês do calendário
+            assert " a " in panel.split("Limite ")[1].splitlines()[0]  # ciclo da fatura
             assert app.query_one(Mascot).mood is Mood.WORRIED
 
     asyncio.run(scenario())

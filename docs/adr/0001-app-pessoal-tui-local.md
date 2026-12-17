@@ -320,11 +320,14 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 - **Limite do ciclo:** valor total definido em `ft orcamento limite`, guardado em `settings`.
   - **Ciclo:** o da fatura aberta do cartão principal, de um fechamento ao outro; a compra no dia
     do fechamento já é do ciclo novo. Sem cartão com fechamento, vale o mês do calendário.
-  - **O que conta:** as compras no cartão (estornos abatem) e as recorrências de gasto do ciclo.
-    Pix avulsos, débitos da conta e transferências ficam fora.
-  - **Recorrências:** as que vencem no ciclo já entram reservadas no início. Quando o pagamento
-    é ligado a elas, a reserva vira o valor real. A recorrência cobrada no cartão conta uma vez
-    só, como compra. Mostra barra, quanto
+  - **O que conta:** a fatura atual do cartão (exatamente o valor do painel e de `ft fatura`,
+    com as recorrências cobradas no cartão) mais as recorrências de gasto do ciclo pagas fora do
+    cartão. Pix avulsos, débitos da conta e transferências ficam fora.
+  - **Recorrências fora do cartão:** as que vencem no ciclo já entram reservadas no início.
+    Quando o pagamento é ligado a elas (vale pagamento até alguns dias antes do ciclo), a reserva
+    vira o valor real.
+  - **Ajuste de recorrências:** `ft recorrente editar` muda padrão, conta, valor e tolerância e
+    refaz as ligações com o extrato. Mostra barra, quanto
   resta ou quanto passou; passar do limite deixa o anão preocupado.
 - **Fatura aberta:** passa a somar também as compras já efetivadas no período (lançamento manual,
   OFX), não só as pendentes. Pagamentos de fatura ficam de fora, e um período cuja fatura o banco

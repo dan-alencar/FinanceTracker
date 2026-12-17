@@ -475,24 +475,23 @@ def test_open_bill_counts_posted_purchases(conn, accs):
 
 def test_limit_follows_bill_cycle(conn, accs):
     chk, card, _ = accs
+    ledger.set_default_account(conn, "nubank")
     conn.execute("UPDATE accounts SET closing_day = 3, due_day = 10 WHERE id = ?", (card.id,))
     budget.set_limit(conn, 50000)
-    add(conn, card, date(2026, 12, 2), -11100, "Ciclo anterior", "lazer")  # fatura fechada
-    add(conn, card, date(2026, 12, 3), -20000, "Dia do fechamento", "lazer")  # ciclo novo
-    add(conn, card, date(2026, 12, 4), 3000, "Estorno", "lazer")  # abate
+    add(conn, card, date(2026, 12, 3), -20000, "Dia do fechamento", "lazer", status="pending")
+    add(conn, card, date(2026, 12, 4), 3000, "Estorno", "lazer", status="pending")
     add(conn, chk, date(2026, 12, 6), -5000, "Pix avulso", "alimentação")  # conta: fora
-    add(conn, card, date(2027, 1, 3), -7777, "Próximo ciclo", "lazer")
     lim = budget.monthly_limit(conn, TODAY)
     assert (lim.start, lim.last_day) == (date(2026, 12, 3), date(2027, 1, 2))
+    # a parte do cartão é exatamente a fatura atual
+    assert lim.card_cents == projection.card_overview(conn, card, today=TODAY).current_cents
     assert (lim.card_cents, lim.spent_cents) == (17000, 17000)
     # no dia do fechamento já começa o ciclo seguinte
-    nxt = budget.monthly_limit(conn, date(2027, 1, 3))
-    assert (nxt.start, nxt.card_cents) == (date(2027, 1, 3), 7777)
+    assert budget.monthly_limit(conn, date(2027, 1, 3)).start == date(2027, 1, 3)
     # sem cartão com fechamento: mês do calendário
     conn.execute("UPDATE accounts SET closing_day = NULL WHERE id = ?", (card.id,))
     cal = budget.monthly_limit(conn, TODAY)
     assert (cal.start, cal.end, cal.card_name) == (date(2026, 12, 1), date(2027, 1, 1), None)
-    assert cal.card_cents == 11100 + 20000 - 3000
 
 
 def test_limit_reserves_recurrences(conn, accs):
@@ -525,11 +524,40 @@ def test_limit_reserves_recurrences(conn, accs):
         account=chk,
     )  # anual em junho: fora do ciclo
     add(conn, chk, date(2026, 12, 5), -152000, "Aluguel dez", recurrence_id=aluguel.id)
-    add(conn, card, date(2026, 12, 8), -5590, "Netflix", recurrence_id=netflix.id)
-    add(conn, card, date(2026, 12, 9), -10000, "Mercado", "mercado")
+    add(conn, card, date(2026, 12, 8), -5590, "Netflix", recurrence_id=netflix.id, status="pending")
+    add(conn, card, date(2026, 12, 9), -10000, "Mercado", "mercado", status="pending")
     add(conn, chk, date(2026, 12, 10), -7000, "Pix avulso")  # fora
     lim = budget.monthly_limit(conn, TODAY)
-    assert lim.card_cents == 5590 + 10000  # Netflix conta uma vez, como compra
+    # fatura: Netflix (uma vez só) + mercado + internet a vencer no cartão
+    assert lim.card_cents == 5590 + 10000 + 9990
     assert lim.recurring_paid_cents == 152000  # valor real pago, não o previsto
-    assert lim.recurring_reserved_cents == 40000 + 9990
-    assert lim.spent_cents == 5590 + 10000 + 152000 + 40000 + 9990
+    assert lim.recurring_reserved_cents == 40000  # condomínio, fora do cartão
+    assert lim.spent_cents == 5590 + 10000 + 9990 + 152000 + 40000
+    # pagamento poucos dias antes do ciclo vale para a ocorrência do ciclo
+    conn.execute(
+        "UPDATE transactions SET date = '2026-11-30' WHERE recurrence_id = ?", (aluguel.id,)
+    )
+    assert budget.monthly_limit(conn, TODAY).recurring_paid_cents == 152000
+
+
+def test_update_recurrence_relinks(conn, accs):
+    chk, card, _ = accs
+    rec = recurrences.create(
+        conn,
+        description="Unimed",
+        amount_cents=-50000,
+        day=10,
+        start=date(2026, 11, 1),
+        account=chk,
+    )
+    add(conn, chk, date(2026, 12, 7), -61588, "Transferência enviada pelo Pix|UNIMED FORTALEZA")
+    recurrences.match(conn, today=TODAY)
+    assert recurrences.status(conn, rec, today=TODAY).last_paid is None  # 23% acima do valor
+    rec = recurrences.update(conn, rec.id, amount_cents=-61588)
+    assert rec.pattern == "unimed"
+    assert recurrences.status(conn, rec, today=TODAY).last_paid == date(2026, 12, 7)
+    # trocar a conta desfaz a ligação que não serve mais
+    rec = recurrences.update(conn, rec.id, account=card)
+    assert recurrences.status(conn, rec, today=TODAY).last_paid is None
+    with pytest.raises(recurrences.RecurrenceError):
+        recurrences.update(conn, rec.id, pattern="  ")
