@@ -134,7 +134,7 @@ Locais (Linux): dados em `~/.local/share/financetracker/ft.db`; configuração e
 - ✅ A automação de extratos via Open Finance tem fallback local (OFX/CSV) se a Pluggy falhar.
 - ⚠️ Os dados bancários passam pela Pluggy, um terceiro (somente leitura, revogável no app do banco).
 - ⚠️ O consentimento expira. O app precisa avisar e orientar a reconexão em meu.pluggy.ai.
-- ⚠️ A cobertura de campos no plano pessoal (categoria, parcelas, faturas) é incerta. Daí a PoC.
+- ✅ A cobertura de campos no plano pessoal é boa: categoria, parcelas e faturas vêm preenchidas (ver Resultados da PoC).
 - ⚠️ Sem acesso pelo celular.
 
 ## Prova de conceito (M0)
@@ -147,11 +147,34 @@ O script `poc/pluggy_poc.py` responde, com os dados reais:
    Para isso, é preciso rodar a PoC duas vezes, com alguns dias de intervalo, e comparar os JSON.
 6. Se o item expõe a data de expiração do consentimento.
 
+### Resultados (Nubank, 2026-12-17, janela de 90 dias)
+
+Analisados só pela estrutura: campos, status, sinais e contagens. Nenhum valor ou descrição foi lido.
+
+| # | Pergunta | Resultado | Consequência no modelo |
+|---|---|---|---|
+| 1 | O que vem | Item `MeuPluggy` com 2 contas: corrente (`CHECKING_ACCOUNT`) e cartão (`CREDIT_CARD`), além de 12 faturas fechadas (um ano). Transações de 90 dias: 75 na corrente e 207 no cartão. `/investments` veio **vazio**. As caixinhas aparecem só como o total `bankData.automaticallyInvestedBalance` (> 0); `reservedBalances` veio vazio. | Caixinhas viram uma conta `investment` alimentada por *snapshots* desse total. Investimentos do Nubank, se houver, entram manualmente. |
+| 2 | Campos preenchidos | `category`/`categoryId`: **100%** nas duas contas (taxonomia da Pluggy, em inglês). No cartão: `billId` em 100% das efetivadas; `installmentNumber`, `totalInstallments` e `purchaseDate` em 100% das compras parceladas (`paymentType = INSTALLMENT`, 53 de 207); `payeeMCC` em 76%; `billForecastDate` (formato `AAAA-MM`) e `billPostDate` em 100%. Na corrente: `paymentData` em 100%, com método (PIX/TEF/OTHER), pagador e recebedor. `merchant` aparece pouco (19% a 24%); `descriptionRaw` é sempre igual a `description`; `balance` nunca vem. | Mapear `categoryId` da Pluggy para as nossas categorias, com o mapeamento editável; as regras do usuário têm prioridade. Regras podem usar o recebedor do PIX e o MCC. Parcelas futuras podem ser projetadas a partir de `installmentNumber/totalInstallments`. |
+| 3 | Faturas e investimentos | `/bills` funciona: fechamento, vencimento, `totalAmount`, pagamento mínimo, `payments[]` e `financeCharges[]` (IOF, juros, multa). O fechamento é no dia 3 e o vencimento no dia 10, com ajuste para dia útil. A fatura aberta não vem em `/bills`: suas compras chegam `PENDING`, sem `billId` e com `billForecastDate` do mês de vencimento. | `card_bills` recebe as faturas fechadas da Pluggy (`external_id`). A fatura aberta é calculada a partir das `PENDING`. O dia de fechamento e de vencimento do cartão pode ser inferido das faturas. |
+| 4 | Sinal do `amount` | Corrente: `DEBIT` é negativo e `CREDIT` é positivo, igual ao nosso modelo. **Cartão é invertido**: compra (`DEBIT`) é positiva; pagamento ou estorno (`CREDIT`) é negativo. | O importador inverte o sinal em contas `CREDIT`. |
+| 5 | `PENDING` mantém o `id`? | Pendente. É preciso rodar a PoC de novo em 2 ou 3 dias e usar `poc/comparar_pendentes.py`. | Define se a deduplicação de pendentes pode usar só o `id` ou precisa de uma heurística (valor + data da compra). |
+| 6 | Expiração do consentimento | `consentExpiresAt` vem preenchido (validade de 1 ano). `nextAutoSyncAt` indica sincronização diária da Pluggy. | `sync_state` guarda a expiração, e o app avisa com antecedência. |
+
+Outras descobertas que afetam o modelo:
+- **Fuso horário:** `date` vem em UTC com hora. Converter para `America/Sao_Paulo` muda o dia de 15% das transações (compras após as 21h). O importador deve converter antes de extrair a data.
+- **Moeda estrangeira:** 3 compras em USD. Nelas, `amount` está em USD e `amountInAccountCurrency` em BRL. Usar o valor em BRL e guardar o valor e a moeda originais.
+- **Dois cartões** (titular e adicional/virtual): `cardNumber` tem dois valores distintos. Guardar os últimos dígitos permite filtrar por cartão.
+- **Transferências, que não são gasto:** `Same person transfer`, `Transfer - Internal` e `TRANSFERENCIA_MESMA_INSTITUICAO` (movimentos de caixinha, provavelmente), além de `Credit card payment` e `PAGAMENTO_FATURA`. Esses lançamentos precisam ser marcados como transferência para não inflar os gastos.
+- **Soma das transações ≠ `totalAmount` da fatura** na janela de 90 dias. A causa provável são parcelas de compras antigas, encargos e saldo anterior fora da janela. A fonte da verdade para fatura fechada é o `totalAmount` da Pluggy. Rodar com `--days 365` para validar.
+- **Valor bruto:** guardar o JSON original de cada transação importada (tabela `import_raw`) permite reprocessar com regras novas sem chamar a API de novo.
+
+Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corrente inclui as caixinhas (comparar com o app do Nubank); profundidade máxima do histórico (`--days 365`); BB, quando for conectado.
+
 ## Roadmap
 
 | Marco | Entrega |
 |---|---|
-| **M0** | PoC Pluggy + este ADR revisado com os resultados |
+| **M0** 🟡 | PoC Pluggy + este ADR revisado com os resultados (Nubank feito; falta a pergunta 5 e o BB) |
 | **M1** ✅ | Reset da `main`; projeto `uv`; núcleo (dinheiro, modelos), SQLite + migrações; CLI `ft add/ls/saldo`; testes |
 | **M2** | Categorias e regras; importação OFX/CSV com deduplicação |
 | **M3** | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
