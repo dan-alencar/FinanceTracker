@@ -160,3 +160,43 @@ def history(
     today = today or date.today()
     first = add_months(today.replace(day=1), -(months - 1))
     return [summary(conn, add_months(first, k).strftime("%Y-%m")) for k in range(months)]
+
+
+# --------------------------------------------------------------------------- limite mensal total
+
+LIMIT_KEY = "limite_mensal"
+
+
+@dataclass(frozen=True)
+class MonthlyLimit:
+    month: str
+    limit_cents: int
+    spent_cents: int  # todas as despesas do mês (como no resumo), sem transferências
+
+    @property
+    def used_pct(self) -> float:
+        return 100 * self.spent_cents / self.limit_cents if self.limit_cents else 0.0
+
+    @property
+    def remaining_cents(self) -> int:
+        return self.limit_cents - self.spent_cents
+
+
+def get_limit(conn: sqlite3.Connection) -> int | None:
+    raw = ledger.get_setting(conn, LIMIT_KEY)
+    return int(raw) if raw else None
+
+
+def set_limit(conn: sqlite3.Connection, cents: int | None) -> None:
+    """Limite de gasto total por mês (todas as categorias); None remove."""
+    if cents is not None and cents <= 0:
+        raise BudgetError("o limite precisa ser maior que zero")
+    ledger.set_setting(conn, LIMIT_KEY, str(cents) if cents else "")
+
+
+def monthly_limit(conn: sqlite3.Connection, month: str | None = None) -> MonthlyLimit | None:
+    limit = get_limit(conn)
+    if limit is None:
+        return None
+    month = month or date.today().strftime("%Y-%m")
+    return MonthlyLimit(month, limit, summary(conn, month).expense_cents)

@@ -274,18 +274,63 @@ class FinanceApp(App):
             tabs.get_tab("tab-uncat").label = f"Sem categoria ({table.row_count})"
 
     def _render_balances(self) -> None:
+        """Painel lateral: dinheiro em conta, faturas do cartão e limite de gasto do mês."""
         text = Text()
         balances = ledger.account_balances(self.conn)
         if not balances:
             text.append("Nenhuma conta ainda.\n", style="dim")
             text.append("ft conta criar ... ou\nft pluggy adicionar ...", style="dim")
-        for account, cents in balances:
-            text.append(f"{account.name[:18]:<18} ", style="bold")
-            text.append_text(_money_text(cents))
+            self.query_one("#balances", Static).update(text)
+            return
+        width = 32
+
+        def row(label: str, cents: int, *, style: str = "", money: Text | None = None) -> None:
+            amount = money or _money_text(cents)
+            text.append(_pad(label, width - len(amount.plain) - 1) + NBSP, style=style)
+            text.append_text(amount)
             text.append("\n")
-        if balances:
-            text.append("\nPatrimônio ", style="bold")
-            text.append_text(_money_text(sum(c for _, c in balances)))
+
+        liquid = [(a, c) for a, c in balances if a.kind in projection.LIQUID_KINDS]
+        text.append("Em conta\n", style="bold")
+        for account, cents in liquid:
+            row(account.name, cents)
+        if len(liquid) > 1:
+            row("total", sum(c for _, c in liquid), style="bold")
+        if not liquid:
+            text.append(_sep("nenhuma conta corrente") + "\n", style="dim")
+
+        for card in (a for a, _ in balances if a.kind == "credit_card"):
+            o = projection.card_overview(self.conn, card)
+            text.append("\n" + _sep(card.name) + "\n", style="bold")
+            if o.closed_cents:
+                due = o.closed_due.strftime("%d/%m") if o.closed_due else ""
+                row(f"fechada, vence {due}", 0, money=Text(format_brl(o.closed_cents), "yellow"))
+            due = f" {o.current_due.strftime('%d/%m')}" if o.current_due else ""
+            row(f"fatura atual{due}", 0, money=Text(format_brl(o.current_cents), "red"))
+            row("próximas faturas", 0, money=Text(format_brl(o.future_cents), "dim"))
+
+        text.append("\n")
+        lim = budget.monthly_limit(self.conn)
+        if lim is None:
+            text.append("Limite do mês\n", style="bold")
+            text.append(_sep("defina: ft orcamento limite 3000"), style="dim")
+        else:
+            month = date.today().strftime("%m/%Y")
+            text.append(_sep(f"Limite {month}") + "\n", style="bold")
+            pct = lim.used_pct
+            color = "green" if pct < 80 else "yellow" if pct <= 100 else "red"
+            bar_w = width - 6
+            filled = min(bar_w, round(pct / 100 * bar_w))
+            text.append("█" * filled, style=color)
+            text.append("░" * (bar_w - filled), style="dim")
+            text.append(f"{pct:>5.0f}%\n", style=color)
+            text.append(
+                _sep(f"{format_brl(lim.spent_cents)} de {format_brl(lim.limit_cents)}") + "\n"
+            )
+            if lim.remaining_cents >= 0:
+                row("resta", lim.remaining_cents)
+            else:
+                row("passou", lim.remaining_cents, style="bold red")
         self.query_one("#balances", Static).update(text)
 
     def _render_bills(self) -> None:
@@ -321,12 +366,13 @@ class FinanceApp(App):
                 text.append("\n")
             upcoming = [f for f in forecasts if f.account_id == card.id]
             if upcoming:
-                text.append("  próximas faturas (pendentes + parcelas)\n", style="bold")
+                text.append("  próximas faturas (compras + parcelas)\n", style="bold")
                 for f in upcoming:
                     text.append(f"  venc. {f.due_date.strftime('%d/%m/%Y')}  ")
                     text.append(f"{format_brl(f.total_cents):>14}", style="bold")
                     text.append(
-                        f"  {f.pending} pendente(s), {f.installments} parcela(s)\n", style="dim"
+                        f"  {f.pending + f.posted} compra(s), {f.installments} parcela(s)\n",
+                        style="dim",
                     )
             text.append("\n")
         self.query_one("#bills", Static).update(text)

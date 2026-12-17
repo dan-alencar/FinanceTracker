@@ -94,7 +94,8 @@ def snapshot(conn: sqlite3.Connection, *, today: date | None = None) -> Snapshot
         consent_days_left=min(consent_days) if consent_days else None,
         has_data=has_data,
         overdue_recurrences=overdue,
-        over_budget=len(budget.summary(conn, today.strftime("%Y-%m")).over_budget),
+        over_budget=len(budget.summary(conn, today.strftime("%Y-%m")).over_budget)
+        + _over_monthly_limit(conn),
         projected_negative=projection.project(conn, days=30, today=today).first_negative
         is not None,
     )
@@ -235,3 +236,8 @@ COLORS = {
     Mood.MINING: "cyan",
     Mood.SLEEPING: "blue",
 }
+
+
+def _over_monthly_limit(conn: sqlite3.Connection) -> int:
+    lim = budget.monthly_limit(conn)
+    return int(lim is not None and lim.remaining_cents < 0)

@@ -131,17 +131,22 @@ def card_bills(
         remaining = b["total_cents"] - b["paid_cents"]
         if remaining > 0:
             due_amounts[date.fromisoformat(b["due_date"])] += remaining
+    posted: dict[date, int] = defaultdict(int)
     for f in installments.bill_forecasts(conn, today=today):
         if f.account_id == card.id:
             has_bank_data = has_bank_data or f.pending > 0
-            due_amounts[f.due_date] += f.total_cents
+            due_amounts[f.due_date] += f.total_cents - f.posted_cents
+            posted[f.due_date] += f.posted_cents
     for due, cents in (recurring or {}).items():
         due_amounts[due] += cents
     if not has_bank_data and balance_cents < 0 and card.due_day:
         due = add_months(today.replace(day=1), 0, day=card.due_day)
         if due < today:
             due = add_months(today.replace(day=1), 1, day=card.due_day)
-        due_amounts[due] += -balance_cents
+        due_amounts[due] += -balance_cents  # o saldo já inclui as efetivadas
+    else:
+        for due, cents in posted.items():
+            due_amounts[due] += cents
     if variable_daily_cents and card.closing_day and card.due_day:
         d = today + timedelta(days=1)  # hoje já está nas compras reais (como nas contas)
         while d <= horizon:
@@ -347,3 +352,38 @@ def sparkline(values: list[int], width: int = 60) -> str:
     if hi == lo:
         return SPARK[3] * len(sampled)
     return "".join(SPARK[int((v - lo) / (hi - lo) * (len(SPARK) - 1))] for v in sampled)
+
+
+@dataclass(frozen=True)
+class CardOverview:
+    """Faturas de um cartão separadas em: fechada a pagar, atual (aberta) e próximas."""
+
+    closed_cents: int  # faturas já fechadas e ainda não pagas
+    closed_due: date | None
+    current_cents: int  # fatura aberta: recebe as compras de hoje
+    current_due: date | None
+    future_cents: int  # faturas seguintes: parcelas e recorrências já assumidas
+
+
+def card_overview(
+    conn: sqlite3.Connection, card: ledger.Account, *, today: date | None = None
+) -> CardOverview:
+    """Só valores certos (sem estimar gastos variáveis)."""
+    today = today or date.today()
+    p = project(conn, days=400, today=today, include_variable=False)
+    name = f"Fatura {card.name}"
+    bills = [e for e in p.events if e.kind == "fatura" and e.description == name]
+    if card.closing_day and card.due_day:
+        _, due = installments.bill_dates(card.closing_day, card.due_day, today)
+    else:  # sem dados de fechamento: a próxima a vencer faz o papel da atual
+        due = bills[0].date if bills else None
+    closed = [e for e in bills if due and e.date < due]
+    current = [e for e in bills if e.date == due]
+    future = [e for e in bills if due and e.date > due]
+    return CardOverview(
+        closed_cents=-sum(e.amount_cents for e in closed),
+        closed_due=closed[0].date if closed else None,
+        current_cents=-sum(e.amount_cents for e in current),
+        current_due=due,
+        future_cents=-sum(e.amount_cents for e in future),
+    )

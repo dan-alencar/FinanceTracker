@@ -7,7 +7,16 @@ from datetime import date
 import pytest
 from typer.testing import CliRunner
 
-from financetracker import budget, goals, investments, ledger, projection, recurrences, transfers
+from financetracker import (
+    budget,
+    goals,
+    installments,
+    investments,
+    ledger,
+    projection,
+    recurrences,
+    transfers,
+)
 from financetracker.cli import app
 
 TODAY = date(2026, 12, 17)
@@ -214,10 +223,17 @@ def test_projection_prepaid_credit_carries_over(conn, accs):
         purchase_date="2026-12-05",
     )
     p = projection.project(conn, days=90, today=TODAY)
-    # aberta (10/01): -200 + 250 = 50 de crédito, nada a pagar;
-    # parcela 2/2 (05/01 -> fecha 03/02, vence 10/02): 100 - 50 de crédito = 50
+    # aberta (10/01): 200 + parcela 1/2 de 05/12 (já efetivada, depois do fechamento de 03/12)
+    # 100 - 250 de pagamento = 50; parcela 2/2 (05/01 -> vence 10/02): 100
     assert [(e.date, e.amount_cents) for e in p.events if e.kind == "fatura"] == [
-        (date(2027, 2, 10), -5000)
+        (date(2027, 1, 10), -5000),
+        (date(2027, 2, 10), -10000),
+    ]
+    # sem a parcela no período aberto, o crédito de 50 passa para a fatura seguinte
+    conn.execute("UPDATE transactions SET date = '2026-12-01' WHERE description = 'Loja 1/2'")
+    p = projection.project(conn, days=90, today=TODAY)
+    assert [(e.date, e.amount_cents) for e in p.events if e.kind == "fatura"] == [
+        (date(2027, 1, 10), -5000)
     ]
 
 
@@ -400,3 +416,56 @@ def test_cli_fatura(db_file):
     assert "faltam R$ 500,00" in r.text and "cadastre o salário" in r.text
     r = run(["projecao", "--sem-variaveis", "--dias", "45"])
     assert r.exit_code == 0 and "Fatura Cartão" in r.text
+
+
+def test_monthly_limit_and_card_overview(conn, accs):
+    _, card = _outlook_fixture(conn, accs)
+    assert budget.monthly_limit(conn) is None
+    with pytest.raises(budget.BudgetError):
+        budget.set_limit(conn, 0)
+    budget.set_limit(conn, 100000)
+    lim = budget.monthly_limit(conn, "2026-12")
+    assert lim.spent_cents == budget.summary(conn, "2026-12").expense_cents
+    assert lim.remaining_cents == 100000 - lim.spent_cents
+    budget.set_limit(conn, None)
+    assert budget.get_limit(conn) is None
+
+    add(conn, card, date(2026, 12, 2), -60000, "TV 1/3", installment_n=1, installment_total=3)
+    o = projection.card_overview(conn, card, today=TODAY)
+    assert o.current_due == date(2027, 1, 10)
+    # 1/3 (02/12) caiu na fatura fechada em 03/12; 2/3 (02/01) na atual; 3/3 (02/02) na próxima
+    assert o.current_cents == 40000 + 60000
+    assert o.future_cents == 60000
+    assert o.closed_cents == 0
+
+
+def test_cli_limite(db_file):
+    run(["conta", "criar", "Nubank", "--tipo", "corrente"])
+    assert "sem limite" in run(["orcamento", "limite"]).text
+    r = run(["orcamento", "limite", "3000"])
+    assert r.exit_code == 0 and "R$ 3.000,00" in r.text and "resta" in r.text
+    assert "removido" in run(["orcamento", "limite", "--remover"]).text
+
+
+def test_open_bill_counts_posted_purchases(conn, accs):
+    _chk, card, _ = accs
+    ledger.set_default_account(conn, "nubank")
+    add(conn, card, date(2026, 12, 15), -3000, "Pendente", status="pending")
+    add(conn, card, date(2026, 12, 10), -7000, "Manual efetivada")  # período aberto
+    add(conn, card, date(2026, 11, 20), -9999, "Fatura anterior")  # fora do período
+    transfers.transfer(conn, source=_chk, target=card, amount_cents=50000, when=date(2026, 12, 10))
+    f = next(f for f in installments.bill_forecasts(conn, today=TODAY) if f.account_id == card.id)
+    assert (f.due_date, f.pending_cents, f.posted_cents, f.total_cents) == (
+        date(2027, 1, 10),
+        3000,
+        7000,
+        10000,
+    )
+    # o banco já informou essa fatura: vale o valor dele, sem somar as efetivadas de novo
+    conn.execute(
+        "INSERT INTO card_bills (account_id, external_id, due_date, closing_date, total_cents, "
+        "paid_cents) VALUES (?, 'x', '2027-01-10', '2027-01-03', 10000, 0)",
+        (card.id,),
+    )
+    f = next(f for f in installments.bill_forecasts(conn, today=TODAY) if f.account_id == card.id)
+    assert f.posted_cents == 0
