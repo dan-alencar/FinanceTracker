@@ -6,7 +6,7 @@ sincronização com o Nubank e o BB via Open Finance (Meu Pluggy) nos próximos 
 As decisões de arquitetura e o roadmap estão em
 [`docs/adr/0001-app-pessoal-tui-local.md`](docs/adr/0001-app-pessoal-tui-local.md).
 
-> Estado atual: **M2**: núcleo, CLI, importação de extratos e regras. A TUI com o mascote vem no M4.
+> Estado atual: **M3**: núcleo, CLI, importação de extratos, regras e sincronização com a Pluggy. A TUI com o mascote vem no M4.
 
 ## Instalação
 
@@ -54,6 +54,18 @@ Reimportar o mesmo arquivo, ou um período que se sobrepõe, não duplica nada. 
 usa o id do banco (FITID, Identificador) ou, quando o arquivo não tem id, uma impressão
 digital de data + valor + descrição. Linhas de saldo são ignoradas.
 
+### Sincronizar com o banco (Open Finance via Meu Pluggy)
+
+```bash
+keyring set financetracker pluggy_client_id          # uma vez (cole com Ctrl+Shift+V)
+keyring set financetracker pluggy_client_secret
+ft pluggy adicionar <ITEM_ID> --nome Nubank          # conexão MeuPluggy (dashboard.pluggy.ai)
+ft sync                                              # 1º: 1 ano de histórico; depois, incremental
+ft pluggy ls                                         # estado e validade do consentimento
+ft faturas                                           # fatura aberta e faturas fechadas do cartão
+ft conta renomear "Nubank Ultravioleta" "Cartão Nu"
+```
+
 ### Regras de categorização
 
 ```bash
@@ -95,6 +107,7 @@ src/financetracker/
   ledger.py     serviços do núcleo (contas, categorias, lançamentos)
   rules.py      regras de categorização + tradução das categorias da Pluggy
   importing/    leitores OFX/CSV e pipeline (deduplicar → categorizar → gravar)
+  pluggy/       cliente da API, conversão (sinal, fuso, moeda) e ft sync
   cli.py        comandos `ft` (Typer + Rich)
 poc/            prova de conceito do Meu Pluggy (M0)
 tests/

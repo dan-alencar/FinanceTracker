@@ -25,6 +25,8 @@ class ImportResult:
     by_category_source: Counter = field(default_factory=Counter)
     skipped: list[str] = field(default_factory=list)
     dry_run: bool = False
+    updated: int = 0
+    ids: dict[str, int] = field(default_factory=dict)  # external_id -> transactions.id
 
     @property
     def uncategorized(self) -> int:
@@ -66,8 +68,14 @@ def import_statement(
     filename: str | None = None,
     provider: str | None = None,
     dry_run: bool = False,
+    update_existing: bool = False,
 ) -> ImportResult:
-    """Grava os lançamentos novos de um extrato numa conta. `dry_run` desfaz tudo no fim."""
+    """Grava os lançamentos novos de um extrato numa conta. `dry_run` desfaz tudo no fim.
+
+    Com `update_existing` (fontes vivas como a Pluggy), um lançamento já conhecido é
+    atualizado se mudou (pendente → efetivado, valor, data); a categoria só é refeita
+    se não foi escolhida à mão nem por regra.
+    """
     categorizer = Categorizer(conn)
     result = ImportResult(
         batch_id=None,
@@ -87,11 +95,15 @@ def import_statement(
         ).lastrowid
         result.batch_id = batch_id
         for tx, ext in zip(statement.transactions, ext_ids, strict=True):
-            exists = conn.execute(
-                "SELECT 1 FROM transactions WHERE source = ? AND external_id = ?", (source, ext)
+            existing = conn.execute(
+                "SELECT * FROM transactions WHERE source = ? AND external_id = ?", (source, ext)
             ).fetchone()
-            if exists:
-                result.duplicates += 1
+            if existing:
+                result.ids[ext] = existing["id"]
+                if update_existing and _refresh(conn, existing, tx, categorizer, provider):
+                    result.updated += 1
+                else:
+                    result.duplicates += 1
                 continue
             cat = categorizer.categorize(
                 description=tx.description,
@@ -102,7 +114,7 @@ def import_statement(
                 provider=provider,
                 provider_category=tx.provider_category,
             )
-            conn.execute(
+            cur = conn.execute(
                 """INSERT INTO transactions
                    (account_id, date, amount_cents, description, category_id, category_source,
                     status, source, external_id, counterparty, mcc, provider_category,
@@ -134,6 +146,7 @@ def import_statement(
                        fetched_at = datetime('now')""",
                     (source, ext, json.dumps(tx.raw, ensure_ascii=False, default=str)),
                 )
+            result.ids[ext] = cur.lastrowid
             register_hit(conn, cat)
             result.inserted += 1
             result.by_category_source[cat.source] += 1
@@ -149,3 +162,57 @@ def import_statement(
     if dry_run:
         result.batch_id = None
     return result
+
+
+def _refresh(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    tx: ImportedTx,
+    categorizer: Categorizer,
+    provider: str | None,
+) -> bool:
+    """Atualiza um lançamento existente com os dados novos da fonte. True se mudou algo."""
+    new = {
+        "date": tx.date.isoformat(),
+        "amount_cents": tx.amount_cents,
+        "description": tx.description,
+        "status": tx.status,
+        "counterparty": tx.counterparty,
+        "mcc": tx.mcc,
+        "provider_category": tx.provider_category,
+        "original_amount_cents": tx.original_amount_cents,
+        "original_currency": tx.original_currency,
+        "card_last4": tx.card_last4,
+    }
+    changes = {k: v for k, v in new.items() if row[k] != v}
+    if row["category_source"] in ("none", "provider"):
+        cat = categorizer.categorize(
+            description=tx.description,
+            amount_cents=tx.amount_cents,
+            account_id=row["account_id"],
+            counterparty=tx.counterparty,
+            mcc=tx.mcc,
+            provider=provider,
+            provider_category=tx.provider_category,
+        )
+        if cat.category_id != row["category_id"]:
+            changes["category_id"] = cat.category_id
+            changes["category_source"] = cat.source
+    if not changes:
+        return False
+    assignments = ", ".join(f"{col} = ?" for col in changes)
+    conn.execute(
+        f"UPDATE transactions SET {assignments}, updated_at = datetime('now') WHERE id = ?",
+        [*changes.values(), row["id"]],
+    )
+    if tx.raw:
+        conn.execute(
+            "UPDATE import_raw SET payload = ?, fetched_at = datetime('now') "
+            "WHERE source = ? AND external_id = ?",
+            (
+                json.dumps(tx.raw, ensure_ascii=False, default=str),
+                row["source"],
+                row["external_id"],
+            ),
+        )
+    return True

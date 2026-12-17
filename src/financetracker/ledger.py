@@ -160,6 +160,20 @@ def find_account(conn: sqlite3.Connection, query: str | None) -> Account:
     return _find_by_key(list_accounts(conn), query, "conta")
 
 
+def rename_account(conn: sqlite3.Connection, query: str, new_name: str) -> Account:
+    account = find_account(conn, query)
+    if not new_name.strip():
+        raise LedgerError("nome da conta vazio")
+    try:
+        conn.execute(
+            "UPDATE accounts SET name = ?, name_key = ? WHERE id = ?",
+            (new_name.strip(), name_key(new_name), account.id),
+        )
+    except sqlite3.IntegrityError:
+        raise LedgerError(f"já existe uma conta chamada {new_name!r}") from None
+    return get_account(conn, account.id)
+
+
 def set_default_account(conn: sqlite3.Connection, query: str) -> Account:
     account = find_account(conn, query)
     set_setting(conn, DEFAULT_ACCOUNT_KEY, str(account.id))
