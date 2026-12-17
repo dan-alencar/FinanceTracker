@@ -31,7 +31,10 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import re
+
 API = "https://api.pluggy.ai"
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 KEYRING_SERVICE = "financetracker"
 MAX_PAGES = 100
 
@@ -76,6 +79,14 @@ def get_credentials() -> tuple[str, str]:
     if not (cid and secret):
         sys.exit("Credenciais ausentes: defina PLUGGY_CLIENT_ID/PLUGGY_CLIENT_SECRET "
                  "ou salve-as no keyring (veja o cabeçalho do script).")
+    cid, secret = cid.strip(), secret.strip()
+    if not UUID_RE.match(cid):
+        sys.exit(f"O Client ID salvo não é um UUID (tem {len(cid)} caracteres; o esperado são 36, "
+                 "como 1a2b3c4d-....). Salve de novo: keyring set financetracker pluggy_client_id "
+                 "(no prompt oculto, cole com Ctrl+Shift+V).")
+    if len(secret) < 20:
+        sys.exit(f"O Client Secret salvo parece incompleto ({len(secret)} caracteres). Salve de novo: "
+                 "keyring set financetracker pluggy_client_secret")
     return cid, secret
 
 
@@ -181,6 +192,10 @@ def main() -> None:
     items = args.items or [i.strip() for i in os.environ.get("PLUGGY_ITEM_IDS", "").split(",") if i.strip()]
     if not items:
         sys.exit("Informe os Item IDs (argumentos ou PLUGGY_ITEM_IDS).")
+    invalid = [i for i in items if not UUID_RE.match(i)]
+    if invalid:
+        sys.exit(f"Item ID(s) inválido(s): {', '.join(invalid)}. Use os UUIDs reais das conexões "
+                 "MeuPluggy, que aparecem na lista de conexões da aplicação em dashboard.pluggy.ai.")
 
     dump_dir = None
     if not args.no_dump:
