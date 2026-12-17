@@ -119,7 +119,9 @@ ft conta criar "Tesouro" --tipo investimento
 ft transferir 1000 --de nubank --para tesouro
 ft investimento atualizar tesouro 1012,50       # a diferença vira rendimento
 ft investimento ls
-ft projecao --dias 60             # saldo previsto com recorrências e faturas
+ft projecao --dias 60             # saldo previsto: recebimentos, fixos, faturas e variáveis
+ft projecao --sem-variaveis       # só o que é certo (sem estimar o dia a dia)
+ft fatura                         # fatura atual → prevista → saldo antes e depois de pagar
 ```
 
 ### Regras de categorização

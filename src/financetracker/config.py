@@ -55,6 +55,7 @@ SETTINGS: dict[str, Setting] = {
         Setting("tui.sync_horas", 6, "ao abrir a TUI, sincroniza se o último sync passou disso"),
         Setting("tui.animacao", True, "animação do anão"),
         Setting("projecao.dias", 90, "horizonte padrão da projeção"),
+        Setting("projecao.variaveis", True, "estimar gastos variáveis (mediana dos últimos meses)"),
     )
 }
 

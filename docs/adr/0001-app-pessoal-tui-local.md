@@ -297,6 +297,20 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 - **Contas novas do sync** recebem o apelido da conexão ("Nubank", "Cartão Nubank") em vez do
   nome comercial, que às vezes é a razão social.
 
+### Fatura atual x saldo e gastos variáveis (pós-M7)
+- **Gasto variável** de cada conta: mediana mensal dos últimos 3 meses completos, contando só o
+  que não é recorrência cadastrada, parcela ou transferência; estornos abatem. A mediana ignora
+  um mês atípico.
+  - **Na projeção:** o variável das contas líquidas sai dia a dia a partir de amanhã. O do cartão
+    entra em cada fatura, proporcional aos dias ainda abertos até o fechamento, e a parte
+    estimada aparece separada do valor certo.
+  - **Para desligar:** `--sem-variaveis` ou `projecao.variaveis = false`.
+- **`ft fatura`** (e o topo da aba Faturas): mostra a fatura aberta (a que recebe as compras de
+  hoje) e a estimativa até o fechamento. Do disponível hoje, soma os recebimentos e desconta os
+  fixos até o vencimento, as outras faturas antes dele e o variável estimado; daí saem o saldo
+  antes e depois de pagar, com alerta se faltar dinheiro. Usa o mesmo cálculo da projeção
+  (`projection.bill_outlook`).
+
 ## Roadmap
 
 | Marco | Entrega |

@@ -1266,11 +1266,15 @@ def projecao(
     dias: Annotated[
         int | None, typer.Option("--dias", help="Horizonte: 30, 60, 90... (padrão: config).")
     ] = None,
+    sem_variaveis: Annotated[
+        bool,
+        typer.Option("--sem-variaveis", help="Só o que é certo: sem estimar o gasto do dia a dia."),
+    ] = False,
 ) -> None:
-    """Saldo disponível previsto: recorrências e faturas a vencer."""
+    """Saldo disponível previsto: recebimentos, gastos fixos, faturas e gastos variáveis."""
     conn = _conn()
     dias = dias or int(config.get("projecao.dias"))
-    p = projection.project(conn, days=dias)
+    p = projection.project(conn, days=dias, include_variable=False if sem_variaveis else None)
     console.print(
         f"[bold]disponível hoje[/] {_money(p.opening_cents)} → "
         f"em {dias} dias {_money(p.closing_cents)}"
@@ -1293,13 +1297,97 @@ def projecao(
         table.add_column(col, justify="right" if col in ("valor", "saldo") else "left")
     running = dict(p.balances)
     for e in p.events:
-        table.add_row(
-            format_date(e.date), _money(e.amount_cents), e.description, _money(running[e.date])
-        )
+        desc = e.description
+        if e.estimated_cents:
+            desc += f" [dim](≈{format_brl(e.estimated_cents)} estimados)[/]"
+        table.add_row(format_date(e.date), _money(e.amount_cents), desc, _money(running[e.date]))
     console.print(table)
+    if p.variable_daily_cents or any(p.card_variable_monthly.values()):
+        monthly = round(p.variable_daily_cents * projection.DAYS_PER_MONTH)
+        cards = sum(p.card_variable_monthly.values())
+        console.print(
+            f"[dim]gastos variáveis estimados (mediana de {projection.VARIABLE_MONTHS} meses): "
+            f"{format_brl(monthly)}/mês nas contas, saem dia a dia; "
+            f"{format_brl(cards)}/mês no cartão, entram nas faturas. "
+            "Use --sem-variaveis para ver só o que é certo.[/]"
+        )
     console.print(
         "[dim]considera contas correntes/poupança/dinheiro; investimentos e caixinhas ficam fora[/]"
     )
+
+
+@app.command()
+@handle_errors
+def fatura(
+    conta: Annotated[str | None, typer.Option("--conta", "-a", help="Cartão.")] = None,
+    sem_variaveis: Annotated[
+        bool, typer.Option("--sem-variaveis", help="Sem estimar gastos até o fechamento.")
+    ] = False,
+) -> None:
+    """Fatura atual e como fica o saldo ao pagá-la (recebimentos e fixos até o vencimento)."""
+    conn = _conn()
+    cards = (
+        [ledger.find_account(conn, conta)]
+        if conta
+        else [a for a in ledger.list_accounts(conn) if a.kind == "credit_card"]
+    )
+    if not cards:
+        console.print("[dim]nenhum cartão cadastrado[/]")
+        return
+    for card in cards:
+        o = projection.bill_outlook(conn, card, include_variable=False if sem_variaveis else None)
+        if o is None:
+            console.print(
+                f"[bold]{card.name}[/]: defina o fechamento e o vencimento "
+                "(o sync faz isso sozinho com dados do banco)"
+            )
+            continue
+        _print_outlook(o)
+
+
+def _print_outlook(o: projection.BillOutlook) -> None:
+    days = (o.due - date.today()).days
+    console.print(
+        f"[bold]{o.card.name}[/] · fecha {format_date(o.closing)} · "
+        f"vence {format_date(o.due)} [dim](em {days} dia(s))[/]"
+    )
+    for due, cents in o.closed_unpaid:
+        console.print(
+            f"  [yellow]fatura fechada a pagar[/] {format_brl(cents)} em {format_date(due)}"
+        )
+    table = Table(box=None, show_header=False, padding=(0, 1))
+    table.add_column(justify="left")
+    table.add_column(justify="right")
+    table.add_row("fatura hoje", format_brl(o.current_cents))
+    if o.estimated_cents:
+        table.add_row(
+            "[dim]+ gastos estimados até o fechamento[/]",
+            f"[dim]{format_brl(o.estimated_cents)}[/]",
+        )
+        table.add_row("[bold]fatura prevista[/]", f"[bold]{format_brl(o.total_cents)}[/]")
+    table.add_row("", "")
+    table.add_row("disponível hoje", _money(o.opening_cents))
+    if o.incomes_cents:
+        table.add_row("+ recebimentos até o vencimento", _money(o.incomes_cents))
+    if o.fixed_cents:
+        table.add_row("- gastos fixos até o vencimento", _money(-o.fixed_cents))
+    if o.other_bills_cents:
+        table.add_row("- outras faturas antes", _money(-o.other_bills_cents))
+    if o.variable_cents:
+        table.add_row("[dim]- gastos variáveis estimados[/]", _money(-o.variable_cents))
+    table.add_row("[bold]saldo no vencimento, antes de pagar[/]", _money(o.before_cents))
+    table.add_row(f"- fatura {o.card.name}", _money(-o.total_cents))
+    table.add_row("[bold]saldo depois de pagar[/]", f"[bold]{_money(o.after_cents)}[/]")
+    console.print(table)
+    if o.after_cents < 0:
+        console.print(
+            f"  [red]✘ faltam {format_brl(-o.after_cents)} para pagar a fatura inteira[/]"
+        )
+    if not o.incomes_cents:
+        console.print(
+            "  [dim]nenhum recebimento previsto: cadastre o salário "
+            "(ft recorrente criar Salário +VALOR --dia N)[/]"
+        )
 
 
 # --------------------------------------------------------------------------- metas
