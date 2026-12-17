@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import sqlite3
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -13,7 +13,19 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import importing, installments, ledger, pluggy, recurrences, rules, transfers
+from . import (
+    budget,
+    goals,
+    importing,
+    installments,
+    investments,
+    ledger,
+    pluggy,
+    projection,
+    recurrences,
+    rules,
+    transfers,
+)
 from .config import db_path
 from .dates import DateError, format_date, parse_date
 from .db import connect
@@ -33,11 +45,19 @@ categoria_app = typer.Typer(help="Gerenciar categorias.")
 regra_app = typer.Typer(help="Regras de categorização automática.")
 pluggy_app = typer.Typer(help="Conexões com bancos via Open Finance (Meu Pluggy).")
 recorrente_app = typer.Typer(help="Contas fixas, assinaturas e salário (recorrências).")
+orcamento_app = typer.Typer(
+    help="Limite mensal de gasto por categoria.", invoke_without_command=True
+)
+meta_app = typer.Typer(help="Metas de economia.")
+invest_app = typer.Typer(help="Investimentos: valor atual e rendimento.")
 app.add_typer(conta_app, name="conta")
 app.add_typer(categoria_app, name="categoria")
 app.add_typer(regra_app, name="regra")
 app.add_typer(pluggy_app, name="pluggy")
 app.add_typer(recorrente_app, name="recorrente")
+app.add_typer(orcamento_app, name="orcamento")
+app.add_typer(meta_app, name="meta")
+app.add_typer(invest_app, name="investimento")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -60,6 +80,9 @@ def handle_errors(fn):
             importing.ImportError_,
             pluggy.PluggyError,
             recurrences.RecurrenceError,
+            budget.BudgetError,
+            goals.GoalError,
+            investments.InvestmentError,
         ) as exc:
             err_console.print(f"[bold red]✘[/] {exc}")
             raise typer.Exit(1) from None
@@ -274,6 +297,8 @@ def add(
         category=category,
         note=nota,
     )
+    if recurrences.match(conn):  # pode quitar uma recorrência (aluguel pago, etc.)
+        tx = ledger.get_transaction(conn, tx.id)
     console.print(
         f"[green]✔[/] #{tx.id}  {format_date(tx.date)}  {_money(tx.amount_cents, signed=True)}  "
         f"{tx.description}  [dim]{tx.category_name or 'sem categoria'} · {tx.account_name}[/]"
@@ -1000,6 +1025,338 @@ def recorrente_sugerir(
         )
     console.print(table)
     console.print("[dim]cadastre com [bold]ft recorrente sugerir --aceitar 1,3[/] (ou 'todas')[/]")
+
+
+# --------------------------------------------------------------------------- M6
+
+
+def _bar(pct: float, width: int = 20, *, progress: bool = False) -> str:
+    """Barra de uso (verde → amarelo → vermelho) ou de progresso (ciano → verde ao completar)."""
+    filled = min(width, round(pct / 100 * width))
+    if progress:
+        color = "green" if pct >= 100 else "cyan"
+    else:
+        color = "green" if pct < 80 else "yellow" if pct <= 100 else "red"
+    return f"[{color}]{'█' * filled}[/][dim]{'░' * (width - filled)}[/]"
+
+
+def _month_label(month: str) -> str:
+    return f"{month[5:]}/{month[:4]}"
+
+
+@app.command()
+@handle_errors
+def resumo(
+    mes: Annotated[
+        str | None, typer.Option("--mes", "-m", help="12/2026, 2026-12, 12 ou 'passado'.")
+    ] = None,
+    meses: Annotated[
+        int, typer.Option("--meses", help="Comparar os últimos N meses (receitas x despesas).")
+    ] = 0,
+) -> None:
+    """Receitas, despesas por categoria e orçamento do mês (transferências não contam)."""
+    conn = _conn()
+    if meses:
+        table = Table(box=None, header_style="bold")
+        for col in ("mês", "receitas", "despesas", "saldo do mês"):
+            table.add_column(col, justify="left" if col == "mês" else "right")
+        for m in budget.history(conn, meses):
+            table.add_row(
+                _month_label(m.month),
+                _money(m.income_cents),
+                _money(-m.expense_cents),
+                _money(m.net_cents, signed=True),
+            )
+        console.print(table)
+        return
+    month = budget.parse_month(mes)
+    s = budget.summary(conn, month)
+    console.print(
+        f"[bold]{_month_label(month)}[/]  receitas {_money(s.income_cents)} · "
+        f"despesas {_money(-s.expense_cents)} · saldo {_money(s.net_cents, signed=True)}"
+        f"  [dim](transferências fora: {format_brl(s.transfers_cents)})[/]"
+    )
+    table = Table(box=None, header_style="bold")
+    for col in ("categoria", "valor", "%", "orçamento", ""):
+        table.add_column(col, justify="right" if col in ("valor", "%") else "left")
+    for ln in s.lines:
+        if ln.kind == "income":
+            continue
+        share = 100 * ln.total_cents / s.expense_cents if s.expense_cents else 0
+        budget_txt, bar = "", ""
+        if ln.budget_cents:
+            budget_txt = f"{format_brl(ln.budget_cents)}"
+            bar = _bar(ln.used_pct or 0) + f" {ln.used_pct:.0f}%"
+        name = f"[dim]{ln.name}[/]" if ln.category_id is None else ln.name
+        table.add_row(name, format_brl(ln.total_cents), f"{share:.0f}%", budget_txt, bar)
+    console.print(table)
+    incomes = [ln for ln in s.lines if ln.kind == "income"]
+    if incomes:
+        console.print(
+            "[dim]receitas:[/] "
+            + " · ".join(f"{ln.name} {format_brl(ln.total_cents)}" for ln in incomes)
+        )
+    for ln in s.over_budget:
+        console.print(
+            f"[red]✘[/] {ln.name} estourou o orçamento em "
+            f"{format_brl(ln.total_cents - (ln.budget_cents or 0))}"
+        )
+
+
+@orcamento_app.callback()
+def orcamento_root(ctx: typer.Context) -> None:
+    """Sem subcomando: mostra o orçamento do mês atual."""
+    if ctx.invoked_subcommand is None:
+        orcamento_ls(None)
+
+
+@orcamento_app.command("ls")
+@handle_errors
+def orcamento_ls(
+    mes: Annotated[str | None, typer.Option("--mes", "-m")] = None,
+) -> None:
+    """Gasto x limite de cada categoria com orçamento."""
+    conn = _conn()
+    month = budget.parse_month(mes)
+    s = budget.summary(conn, month)
+    lines = [ln for ln in s.lines if ln.budget_cents]
+    if not lines:
+        console.print("[dim]nenhum orçamento; ex.: ft orcamento definir alimentação 800[/]")
+        return
+    today = date.today()
+    start, end = budget.month_bounds(month)
+    elapsed = 100 * ((today - start).days + 1) / (end - start).days if start <= today < end else 100
+    table = Table(box=None, header_style="bold", title=f"orçamento {_month_label(month)}")
+    for col in ("categoria", "gasto", "limite", "", "resta"):
+        table.add_column(col, justify="left" if col in ("categoria", "") else "right")
+    for ln in lines:
+        rest = (ln.budget_cents or 0) - ln.total_cents
+        table.add_row(
+            ln.name,
+            format_brl(ln.total_cents),
+            format_brl(ln.budget_cents or 0),
+            _bar(ln.used_pct or 0) + f" {ln.used_pct:.0f}%",
+            _money(rest),
+        )
+    console.print(table)
+    console.print(f"[dim]{elapsed:.0f}% do mês já passou[/]")
+
+
+@orcamento_app.command("definir")
+@handle_errors
+def orcamento_definir(
+    categoria: str,
+    valor: str,
+    mes: Annotated[
+        str | None, typer.Option("--mes", "-m", help="Só para um mês (padrão: todo mês).")
+    ] = None,
+) -> None:
+    """Define o limite mensal de gasto de uma categoria."""
+    conn = _conn()
+    category = ledger.find_category(conn, categoria)
+    month = budget.parse_month(mes) if mes else None
+    budget.set_budget(conn, category, abs(parse_brl(valor)), month)
+    when = _month_label(month) if month else "todo mês"
+    console.print(f"[green]✔[/] {category.name}: até {format_brl(abs(parse_brl(valor)))} ({when})")
+
+
+@orcamento_app.command("rm")
+@handle_errors
+def orcamento_rm(
+    categoria: str, mes: Annotated[str | None, typer.Option("--mes", "-m")] = None
+) -> None:
+    """Remove o limite de uma categoria."""
+    conn = _conn()
+    category = ledger.find_category(conn, categoria)
+    budget.remove_budget(conn, category, budget.parse_month(mes) if mes else None)
+    console.print(f"[green]✔[/] orçamento de {category.name} removido")
+
+
+@app.command()
+@handle_errors
+def projecao(
+    dias: Annotated[int, typer.Option("--dias", help="Horizonte: 30, 60, 90...")] = 90,
+) -> None:
+    """Saldo disponível previsto: recorrências e faturas a vencer."""
+    conn = _conn()
+    p = projection.project(conn, days=dias)
+    console.print(
+        f"[bold]disponível hoje[/] {_money(p.opening_cents)} → "
+        f"em {dias} dias {_money(p.closing_cents)}"
+    )
+    values = [b for _, b in p.balances]
+    color = "red" if p.first_negative else "green"
+    console.print(f"[{color}]{projection.sparkline(values)}[/]")
+    low_day, low = p.lowest
+    console.print(f"[dim]menor saldo:[/] {_money(low)} em {format_date(low_day)}")
+    if p.first_negative:
+        console.print(f"[red]✘ fica negativo a partir de {format_date(p.first_negative)}[/]")
+    if not p.events:
+        console.print(
+            "[dim]sem eventos: cadastre recorrências (ft recorrente sugerir) "
+            "para uma projeção útil[/]"
+        )
+        return
+    table = Table(box=None, header_style="bold")
+    for col in ("data", "valor", "evento", "saldo"):
+        table.add_column(col, justify="right" if col in ("valor", "saldo") else "left")
+    running = dict(p.balances)
+    for e in p.events:
+        table.add_row(
+            format_date(e.date), _money(e.amount_cents), e.description, _money(running[e.date])
+        )
+    console.print(table)
+    console.print(
+        "[dim]considera contas correntes/poupança/dinheiro; investimentos e caixinhas ficam fora[/]"
+    )
+
+
+# --------------------------------------------------------------------------- metas
+
+
+def _parse_deadline(text: str | None) -> date | None:
+    if not text:
+        return None
+    t = text.strip()
+    parts = t.split("/")
+    if len(parts) == 2 and len(parts[1]) == 4:  # mm/aaaa: último dia do mês
+        _, end = budget.month_bounds(budget.parse_month(t))
+        return end - timedelta(days=1)
+    return parse_date(t)
+
+
+@meta_app.command("criar")
+@handle_errors
+def meta_criar(
+    nome: str,
+    valor: Annotated[str, typer.Argument(help="Valor alvo.")],
+    prazo: Annotated[str | None, typer.Option("--prazo", help="12/2027 ou 31/12/2027.")] = None,
+    conta: Annotated[
+        str | None,
+        typer.Option("--conta", "-a", help="Acompanhar o saldo desta conta (ex.: a reserva)."),
+    ] = None,
+) -> None:
+    """Cria uma meta de economia."""
+    conn = _conn()
+    goal = goals.create(
+        conn,
+        nome,
+        abs(parse_brl(valor)),
+        deadline=_parse_deadline(prazo),
+        account=ledger.find_account(conn, conta) if conta else None,
+    )
+    console.print(f"[green]✔[/] meta [bold]{goal.name}[/]: {format_brl(goal.target_cents)}")
+
+
+@meta_app.command("ls")
+@handle_errors
+def meta_ls() -> None:
+    """Progresso das metas e quanto guardar por mês para chegar no prazo."""
+    conn = _conn()
+    gs = goals.list_all(conn)
+    if not gs:
+        console.print('[dim]nenhuma meta; ex.: ft meta criar "Reserva" 20000 --prazo 12/2027[/]')
+        return
+    table = Table(box=None, header_style="bold")
+    for col in ("meta", "guardado", "alvo", "", "prazo", "por mês"):
+        table.add_column(col, justify="right" if col in ("guardado", "alvo", "por mês") else "left")
+    for g in gs:
+        pr = goals.progress(conn, g)
+        monthly = pr.monthly_needed_cents
+        table.add_row(
+            g.name + (" [green]✔[/]" if pr.done else ""),
+            format_brl(pr.saved_cents),
+            format_brl(g.target_cents),
+            _bar(pr.pct, progress=True) + f" {pr.pct:.0f}%",
+            format_date(g.deadline) if g.deadline else "[dim]—[/]",
+            format_brl(monthly) if monthly else "[dim]—[/]",
+        )
+    console.print(table)
+
+
+@meta_app.command("aportar")
+@handle_errors
+def meta_aportar(
+    meta: str,
+    valor: Annotated[str, typer.Argument(help="Valor (negativo para retirar).")],
+    data: Annotated[str | None, typer.Option("--data", "-d")] = None,
+    nota: Annotated[str | None, typer.Option("--nota", "-n")] = None,
+) -> None:
+    """Registra um aporte numa meta sem conta vinculada."""
+    conn = _conn()
+    goal = goals.find(conn, meta)
+    goals.contribute(conn, goal, parse_brl(valor), parse_date(data), nota)
+    pr = goals.progress(conn, goal)
+    console.print(f"[green]✔[/] {goal.name}: {format_brl(pr.saved_cents)} ({pr.pct:.0f}%)")
+
+
+@meta_app.command("rm")
+@handle_errors
+def meta_rm(meta: str) -> None:
+    """Apaga uma meta e seus aportes."""
+    conn = _conn()
+    goal = goals.find(conn, meta)
+    if not _confirm(f"Apagar a meta {goal.name}?"):
+        raise typer.Exit(1)
+    goals.delete(conn, goal)
+    console.print(f"[green]✔[/] meta {goal.name} apagada")
+
+
+# --------------------------------------------------------------------------- investimentos
+
+
+@invest_app.command("atualizar")
+@handle_errors
+def investimento_atualizar(
+    conta: str,
+    valor: Annotated[str, typer.Argument(help="Valor atual (de mercado) do investimento.")],
+    data: Annotated[str | None, typer.Option("--data", "-d")] = None,
+) -> None:
+    """Informa o valor atual; a diferença vira rendimento (ou desvalorização)."""
+    conn = _conn()
+    account = ledger.find_account(conn, conta)
+    tx = investments.update_value(conn, account, abs(parse_brl(valor)), parse_date(data))
+    if tx is None:
+        console.print(f"[green]✔[/] {account.name}: valor confere, nada a ajustar")
+    else:
+        console.print(
+            f"[green]✔[/] {account.name}: {tx.description} {_money(tx.amount_cents, signed=True)}"
+        )
+
+
+@invest_app.command("ls")
+@handle_errors
+def investimento_ls() -> None:
+    """Saldo, aportes líquidos e rendimento de cada investimento."""
+    conn = _conn()
+    items = investments.status(conn)
+    auto = investments.auto_invested(conn)
+    if not items and not auto:
+        console.print(
+            "[dim]nenhum investimento; crie com ft conta criar Tesouro --tipo investimento[/]"
+        )
+        return
+    if items:
+        table = Table(box=None, header_style="bold")
+        for col in ("conta", "saldo", "aportado", "rendimento", "atualizado"):
+            table.add_column(col, justify="left" if col in ("conta", "atualizado") else "right")
+        for it in items:
+            pct = f" ({it.yield_pct:+.1f}%)" if it.yield_pct is not None else ""
+            table.add_row(
+                it.account.name,
+                format_brl(it.balance_cents),
+                format_brl(it.contributed_cents),
+                _money(it.yield_cents, signed=True) + pct,
+                format_date(it.last_update) if it.last_update else "[dim]nunca[/]",
+            )
+        console.print(table)
+        total = sum(it.balance_cents for it in items)
+        console.print(f"[dim]total investido:[/] {format_brl(total)}")
+    for name, cents, when in auto:
+        console.print(
+            f"[dim]caixinhas/aplicação automática em {name}: {format_brl(cents)} "
+            f"(Pluggy, {format_date(when[:10])})[/]"
+        )
 
 
 def main() -> None:

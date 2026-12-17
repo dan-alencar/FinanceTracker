@@ -1,0 +1,272 @@
+"""M6: resumo/orçamento, metas, investimentos e projeção de fluxo de caixa."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+from typer.testing import CliRunner
+
+from financetracker import budget, goals, investments, ledger, projection, recurrences, transfers
+from financetracker.cli import app
+
+TODAY = date(2026, 12, 17)
+
+
+@pytest.fixture
+def accs(conn):
+    chk = ledger.create_account(conn, "Nubank", "checking", opening_balance_cents=300000)
+    card = ledger.create_account(conn, "Cartão", "credit_card", closing_day=3, due_day=10)
+    inv = ledger.create_account(conn, "Tesouro", "investment")
+    return chk, card, inv
+
+
+def add(conn, account, when, cents, desc, cat=None, **extra):
+    category = ledger.find_category(conn, cat) if cat else None
+    tx = ledger.add_transaction(
+        conn, account=account, when=when, amount_cents=cents, description=desc, category=category
+    )
+    if extra:
+        cols = ", ".join(f"{k} = ?" for k in extra)
+        conn.execute(f"UPDATE transactions SET {cols} WHERE id = ?", [*extra.values(), tx.id])
+    return tx
+
+
+# --------------------------------------------------------------------------- resumo e orçamento
+
+
+def test_parse_month():
+    assert budget.parse_month(None, today=TODAY) == "2026-12"
+    assert budget.parse_month("passado", today=TODAY) == "2026-11"
+    assert budget.parse_month("3", today=TODAY) == "2026-03"
+    assert budget.parse_month("02/27", today=TODAY) == "2027-02"
+    assert budget.parse_month("2026-01", today=TODAY) == "2026-01"
+    with pytest.raises(budget.BudgetError):
+        budget.parse_month("13/2026", today=TODAY)
+
+
+def test_summary_excludes_transfers_and_nets_refunds(conn, accs):
+    chk, card, inv = accs
+    add(conn, chk, date(2026, 12, 1), 500000, "Salário", "salário")
+    add(conn, card, date(2026, 12, 2), -10000, "Restaurante", "alimentação")
+    add(conn, card, date(2026, 12, 3), -5000, "iFood", "alimentação", status="pending")
+    add(conn, card, date(2026, 12, 4), 2000, "Estorno restaurante", "alimentação")
+    add(conn, chk, date(2026, 12, 5), -3000, "Coisa sem categoria")
+    add(conn, chk, date(2026, 11, 30), -99999, "Mês passado", "lazer")
+    transfers.transfer(conn, source=chk, target=card, amount_cents=10000, when=date(2026, 12, 10))
+    transfers.transfer(conn, source=chk, target=inv, amount_cents=50000, when=date(2026, 12, 11))
+    budget.set_budget(conn, ledger.find_category(conn, "alimentação"), 10000)
+    budget.set_budget(conn, ledger.find_category(conn, "mercado"), 50000)
+    s = budget.summary(conn, "2026-12")
+    lines = {ln.name: ln for ln in s.lines}
+    assert (s.income_cents, s.expense_cents, s.net_cents) == (500000, 16000, 484000)
+    assert s.transfers_cents == 60000  # valor movido nos 2 pares
+    assert lines["Alimentação"].total_cents == 13000 and lines["Alimentação"].count == 3
+    assert lines["Alimentação"].used_pct == pytest.approx(130)
+    assert lines["Mercado"].total_cents == 0 and lines["Mercado"].budget_cents == 50000
+    assert lines["Sem categoria"].total_cents == 3000
+    assert [ln.name for ln in s.over_budget] == ["Alimentação"]
+    # limite específico do mês vence o padrão
+    budget.set_budget(conn, ledger.find_category(conn, "alimentação"), 20000, "2026-12")
+    assert budget.summary(conn, "2026-12").over_budget == []
+    assert budget.summary(conn, "2027-01").lines[0].budget_cents == 10000
+    with pytest.raises(budget.BudgetError, match="despesa"):
+        budget.set_budget(conn, ledger.find_category(conn, "salário"), 100)
+    assert [m.month for m in budget.history(conn, 3, today=TODAY)] == [
+        "2026-10",
+        "2026-11",
+        "2026-12",
+    ]
+
+
+# --------------------------------------------------------------------------- metas
+
+
+def test_goals_manual_and_account(conn, accs):
+    chk, _, inv = accs
+    viagem = goals.create(conn, "Viagem", 600000, deadline=date(2027, 6, 30))
+    goals.contribute(conn, viagem, 100000, TODAY)
+    pr = goals.progress(conn, viagem, today=TODAY)
+    assert (pr.saved_cents, round(pr.pct), pr.months_left) == (100000, 17, 6)
+    assert pr.monthly_needed_cents == 83334  # 5000,00 / 6, para cima
+    reserva = goals.create(conn, "Reserva de emergência", 100000, account=inv)
+    transfers.transfer(conn, source=chk, target=inv, amount_cents=120000, when=TODAY)
+    pr = goals.progress(conn, reserva, today=TODAY)
+    assert pr.done and pr.pct == 100 and pr.monthly_needed_cents is None
+    with pytest.raises(goals.GoalError, match="saldo de uma conta"):
+        goals.contribute(conn, reserva, 1, TODAY)
+    with pytest.raises(goals.GoalError, match="já existe"):
+        goals.create(conn, "viagem", 1)
+    assert goals.find(conn, "res").id == reserva.id
+    goals.delete(conn, viagem)
+    assert [g.name for g in goals.list_all(conn)] == ["Reserva de emergência"]
+
+
+# --------------------------------------------------------------------------- investimentos
+
+
+def test_investment_value_updates(conn, accs):
+    chk, _, inv = accs
+    transfers.transfer(conn, source=chk, target=inv, amount_cents=100000, when=date(2026, 11, 1))
+    tx = investments.update_value(conn, inv, 101500, date(2026, 12, 1))
+    assert (tx.amount_cents, tx.category_name) == (1500, "Rendimentos")
+    assert investments.update_value(conn, inv, 101500, date(2026, 12, 2)) is None
+    tx = investments.update_value(conn, inv, 101000, TODAY)
+    assert tx.amount_cents == -500 and tx.description == "Desvalorização"
+    (st,) = investments.status(conn, today=TODAY)
+    assert (st.balance_cents, st.contributed_cents, st.yield_cents) == (101000, 100000, 1000)
+    assert st.yield_pct == pytest.approx(1.0) and st.last_update == TODAY
+    with pytest.raises(investments.InvestmentError):
+        investments.update_value(conn, chk, 1, TODAY)
+    # rendimento é receita, mas aportes (transferências) não
+    s = budget.summary(conn, "2026-12")
+    assert s.income_cents == 1000 and s.expense_cents == 0
+
+
+# --------------------------------------------------------------------------- projeção
+
+
+def test_projection(conn, accs):
+    chk, card, inv = accs
+    ledger.set_default_account(conn, "nubank")
+    recurrences.create(
+        conn,
+        description="Salário",
+        amount_cents=500000,
+        day=5,
+        start=date(2026, 12, 1),
+        account=chk,
+    )
+    add(conn, chk, date(2026, 12, 5), 500000, "Salário")  # dezembro já caiu
+    recurrences.create(
+        conn, description="Aluguel", amount_cents=-150000, day=20, start=date(2026, 12, 1)
+    )
+    recurrences.create(
+        conn,
+        description="Internet",
+        amount_cents=-10000,
+        day=1,
+        start=date(2026, 12, 1),
+        account=chk,
+    )  # dezembro não pago: atrasada
+    recurrences.create(
+        conn,
+        description="Streaming",
+        amount_cents=-4000,
+        day=15,
+        start=date(2026, 12, 1),
+        account=card,
+    )  # vai para a fatura
+    recurrences.create(
+        conn, description="Aporte", amount_cents=-1000, day=1, start=date(2026, 12, 1), account=inv
+    )  # fora do disponível
+    # fatura fechada a pagar em 10/01? não: fechada em 03/12, vence 10/12 (passou). Aberta:
+    add(conn, card, date(2026, 12, 12), -20000, "Compra pendente", status="pending")
+    add(
+        conn,
+        card,
+        date(2026, 11, 20),
+        -30000,
+        "TV 1/3",
+        installment_n=1,
+        installment_total=3,
+        purchase_date="2026-11-20",
+    )
+    conn.execute(
+        "INSERT INTO card_bills (account_id, external_id, closing_date, due_date, total_cents, "
+        "minimum_cents, charges_cents, paid_cents) VALUES (?, 'b', '2026-12-15', '2026-12-22', "
+        "70000, 0, 0, 20000)",
+        (card.id,),
+    )
+    recurrences.match(conn, today=TODAY)  # no uso real roda após sync/importação
+    p = projection.project(conn, days=45, today=TODAY)
+    ev = [(e.date, e.amount_cents, e.description) for e in p.events]
+    assert p.opening_cents == 800000  # saldo inicial + salário de dezembro
+    assert ev == [
+        (date(2026, 12, 17), -10000, "Internet (atrasada desde 01/12)"),
+        (date(2026, 12, 20), -150000, "Aluguel"),
+        (date(2026, 12, 22), -50000, "Fatura Cartão"),
+        (date(2027, 1, 1), -10000, "Internet"),
+        (date(2027, 1, 5), 500000, "Salário"),
+        # aberta: pendente 200 + parcela 2/3 (20/12 -> fecha 03/01) 300; o streaming de
+        # 15/01 fecha em 03/02 e vence 10/02, fora do horizonte de 45 dias
+        (date(2027, 1, 10), -50000, "Fatura Cartão"),
+        (date(2027, 1, 20), -150000, "Aluguel"),
+    ]
+    assert p.lowest == (date(2027, 1, 1), 800000 - 10000 - 150000 - 50000 - 10000)
+    assert p.first_negative is None
+    assert p.closing_cents == 800000 - 10000 - 150000 - 50000 - 10000 + 500000 - 50000 - 150000
+
+
+def test_projection_prepaid_credit_carries_over(conn, accs):
+    _chk, card, _ = accs
+    ledger.set_default_account(conn, "nubank")
+    add(conn, card, date(2026, 12, 12), -20000, "Compra", status="pending")
+    add(conn, card, date(2026, 12, 13), 25000, "Pagamento recebido", status="pending")
+    add(
+        conn,
+        card,
+        date(2026, 12, 5),
+        -10000,
+        "Loja 1/2",
+        installment_n=1,
+        installment_total=2,
+        purchase_date="2026-12-05",
+    )
+    p = projection.project(conn, days=90, today=TODAY)
+    # aberta (10/01): -200 + 250 = 50 de crédito, nada a pagar;
+    # parcela 2/2 (05/01 -> fecha 03/02, vence 10/02): 100 - 50 de crédito = 50
+    assert [(e.date, e.amount_cents) for e in p.events if e.kind == "fatura"] == [
+        (date(2027, 2, 10), -5000)
+    ]
+
+
+def test_projection_manual_card_uses_balance(conn, accs):
+    _chk, card, _ = accs
+    ledger.set_default_account(conn, "nubank")
+    add(conn, card, date(2026, 12, 1), -12345, "Compra no cartão manual")
+    p = projection.project(conn, days=30, today=TODAY)
+    assert [(e.date, e.amount_cents) for e in p.events] == [(date(2027, 1, 10), -12345)]
+
+
+def test_sparkline():
+    assert projection.sparkline([0, 50, 100]) == "▁▄█"
+    assert projection.sparkline([5, 5]) == "▄▄"
+    assert len(projection.sparkline(list(range(200)), width=50)) == 50
+    assert len(projection.sparkline(list(range(91)), width=60)) == 60  # 90 dias em 60 colunas
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def run(args):
+    result = CliRunner().invoke(app, args)
+    result.text = " ".join(result.output.split())
+    return result
+
+
+def test_cli_m6(db_file):
+    run(["conta", "criar", "Nubank", "--tipo", "corrente", "--saldo", "1000"])
+    run(["conta", "criar", "Tesouro", "--tipo", "investimento"])
+    run(["add", "300", "mercado", "-c", "mercado"])
+    r = run(["orcamento", "definir", "mercado", "250"])
+    assert r.exit_code == 0 and "todo mês" in r.text
+    r = run(["orcamento"])
+    assert "Mercado" in r.text and "120%" in r.text, r.text
+    r = run(["resumo"])
+    assert "Mercado" in r.text and "estourou" in r.text
+    assert "receitas" in run(["resumo", "--meses", "3"]).text
+    r = run(["meta", "criar", "Viagem", "5000", "--prazo", "12/2030"])
+    assert r.exit_code == 0
+    assert "Viagem" in run(["meta", "aportar", "viag", "1000"]).text
+    r = run(["meta", "ls"])
+    assert "20%" in r.text and "31/12/2030" in r.text
+    r = run(["transferir", "500", "--de", "nubank", "--para", "tesouro"])
+    assert r.exit_code == 0
+    r = run(["investimento", "atualizar", "tesouro", "510"])
+    assert "Rendimento" in r.text and "+R$ 10,00" in r.text, r.text
+    assert "+2.0%" in run(["investimento", "ls"]).text
+    r = run(["projecao", "--dias", "30"])
+    assert r.exit_code == 0 and "disponível hoje" in r.text and "sem eventos" in r.text
+    assert run(["orcamento", "rm", "mercado"]).exit_code == 0
+    assert run(["orcamento", "definir", "salário", "10"]).exit_code == 1

@@ -6,7 +6,7 @@ sincronização com o Nubank e o BB via Open Finance (Meu Pluggy) nos próximos 
 As decisões de arquitetura e o roadmap estão em
 [`docs/adr/0001-app-pessoal-tui-local.md`](docs/adr/0001-app-pessoal-tui-local.md).
 
-> Estado atual: **M5**: CLI, importação de extratos, regras, sincronização com a Pluggy, TUI com o anão, transferências, parcelas futuras e recorrências.
+> Estado atual: **M6**: CLI, importação, regras, sincronização com a Pluggy, TUI com o anão, transferências, parcelas, recorrências, resumo/orçamento, metas, investimentos e projeção de saldo.
 
 ## Instalação
 
@@ -95,6 +95,25 @@ ft recorrente ls                                 # último pagamento, próximo v
 Depois de cada `ft sync` ou `ft importar`, a conciliação roda sozinha: o pagamento da fatura na
 conta corrente e o "pagamento recebido" no cartão viram uma transferência (⇄), não um gasto.
 
+### Resumo, orçamento, metas, investimentos e projeção
+
+```bash
+ft resumo                         # receitas, despesas por categoria e orçamento do mês
+ft resumo --mes passado           # ou 11/2026, 2026-11
+ft resumo --meses 6               # comparação mês a mês
+ft orcamento definir alimentação 800
+ft orcamento                      # gasto x limite no mês
+ft meta criar "Viagem" 8000 --prazo 07/2027
+ft meta criar "Reserva" 15000 --conta reserva   # acompanha o saldo da conta
+ft meta aportar viagem 500
+ft meta ls
+ft conta criar "Tesouro" --tipo investimento
+ft transferir 1000 --de nubank --para tesouro
+ft investimento atualizar tesouro 1012,50       # a diferença vira rendimento
+ft investimento ls
+ft projecao --dias 60             # saldo previsto com recorrências e faturas
+```
+
 ### Regras de categorização
 
 ```bash
@@ -140,6 +159,10 @@ src/financetracker/
   transfers.py  pares de transferência (manual e automático)
   installments.py  parcelas futuras e faturas previstas
   recurrences.py   recorrências: calendário, conciliação, sugestões
+  budget.py     resumo do mês e orçamento
+  goals.py      metas
+  investments.py   valor de mercado e rendimento
+  projection.py    projeção do saldo disponível
   tui.py        interface Textual
   mascot.py     humor e sprites do anão
   cli.py        comandos `ft` (Typer + Rich)
