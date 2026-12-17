@@ -269,7 +269,7 @@ def test_first_sync_creates_accounts_and_matches_bank(conn, synced, fake):
     chk, card = item.accounts
     assert (chk.name, chk.created, chk.inserted) == ("Nubank", True, 3)
     assert (card.name, card.created, card.inserted, card.bills) == (
-        "Cartão Nubank Ultravioleta",
+        "Cartão Nubank",  # apelido da conexão, não o nome comercial longo
         True,
         5,
         2,

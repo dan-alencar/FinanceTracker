@@ -190,12 +190,27 @@ def _sync_item(
     item_sync.date_from = date_from
     for p_account in client.list_accounts(row["item_id"]):
         item_sync.accounts.append(
-            _sync_account(conn, client, row["item_id"], p_account, date_from, today)
+            _sync_account(conn, client, row["item_id"], p_account, date_from, today, row["label"])
         )
 
 
+def _account_name(p_account: dict, kind: str, label: str | None) -> str:
+    """Nome curto para conta nova: o apelido da conexão ("Nubank", "Cartão Nubank"); sem
+    apelido, o nome comercial do banco (às vezes longo, como a razão social)."""
+    if label:
+        if kind == "credit_card":
+            return f"Cartão {label}"
+        if kind == "savings":
+            return f"{label} poupança"
+        return label
+    base = (p_account.get("marketingName") or p_account.get("name") or "Conta").strip()
+    if kind == "credit_card" and "cart" not in name_key(base):
+        base = f"Cartão {base}"
+    return base
+
+
 def _link_account(
-    conn: sqlite3.Connection, item_id: str, p_account: dict
+    conn: sqlite3.Connection, item_id: str, p_account: dict, label: str | None = None
 ) -> tuple[ledger.Account, bool]:
     found = conn.execute(
         "SELECT id FROM accounts WHERE external_id = ?", (p_account["id"],)
@@ -203,9 +218,7 @@ def _link_account(
     if found:
         return ledger.get_account(conn, found["id"]), False
     kind = _SUBTYPE_KIND.get(p_account.get("subtype") or "", "checking")
-    base = (p_account.get("marketingName") or p_account.get("name") or "Conta").strip()
-    if kind == "credit_card" and "cart" not in name_key(base):
-        base = f"Cartão {base}"
+    base = _account_name(p_account, kind, label)
     name, n = base, 2
     existing = {name_key(a.name) for a in ledger.list_accounts(conn, include_archived=True)}
     while name_key(name) in existing:
@@ -225,8 +238,9 @@ def _sync_account(
     p_account: dict,
     date_from: date,
     today: date,
+    label: str | None = None,
 ) -> AccountSync:
-    account, created = _link_account(conn, item_id, p_account)
+    account, created = _link_account(conn, item_id, p_account, label)
     credit = is_credit_account(p_account)
     out = AccountSync(name=account.name, kind=account.kind_label, created=created)
 
