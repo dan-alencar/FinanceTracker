@@ -183,6 +183,23 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 - Categorias do tipo `transfer` (entre contas, pagamento de fatura, aplicação e resgate) existem para
   que relatórios de gasto (M6) as excluam.
 
+### Notas de implementação do M3
+- `ft pluggy adicionar ITEM_ID` cadastra a conexão; `ft sync` cria (ou reaproveita, por `external_id`)
+  uma conta do app para cada conta da Pluggy.
+- **Janela:** 365 dias no primeiro sync; depois, incremental a partir do último sync menos 35 dias,
+  porque pendentes mudam por semanas.
+- **Pendentes:** com o mesmo id, são atualizadas (valor, data, status). Pendentes que somem da janela
+  são apagadas, e a categoria ou nota manual migra para a substituta (mesmo valor, até 5 dias de
+  distância). Isso cobre as duas respostas possíveis da pergunta 5 da PoC.
+- **Saldo:** numa conta nova, o saldo inicial é calculado para bater com o banco. Depois disso,
+  divergências na conta corrente são **reportadas**, não escondidas. No cartão, o saldo é reajustado
+  a cada sync, porque o histórico de um ano não contém a dívida anterior.
+- **Datas:** transações convertidas de UTC para Brasília. Vencimento e fechamento de fatura usam a
+  data como está (vêm como meia-noite UTC).
+- **Validação com dados reais** (Nubank, 2026-12-17, banco descartável): 1.151 lançamentos em um ano,
+  saldos batendo, 100% das compras efetivadas do cartão ligadas às 12 faturas, fechamento no dia 3 e
+  vencimento no dia 10 detectados, segunda execução sem duplicatas.
+
 ## Roadmap
 
 | Marco | Entrega |
@@ -190,7 +207,7 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 | **M0** 🟡 | PoC Pluggy + este ADR revisado com os resultados (Nubank feito; falta a pergunta 5 e o BB) |
 | **M1** ✅ | Reset da `main`; projeto `uv`; núcleo (dinheiro, modelos), SQLite + migrações; CLI `ft add/ls/saldo`; testes |
 | **M2** ✅ | Categorias e regras; importação OFX/CSV com deduplicação |
-| **M3** | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
+| **M3** ✅ | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
 | **M4** | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
 | **M5** | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |
 | **M6** | Projeção de fluxo de caixa; orçamento mensal; metas; investimentos |

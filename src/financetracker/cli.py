@@ -12,7 +12,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import importing, ledger, rules
+from . import importing, ledger, pluggy, rules
 from .config import db_path
 from .dates import DateError, format_date, parse_date
 from .db import connect
@@ -29,9 +29,11 @@ conta_app = typer.Typer(
 )
 categoria_app = typer.Typer(help="Gerenciar categorias.")
 regra_app = typer.Typer(help="Regras de categorização automática.")
+pluggy_app = typer.Typer(help="Conexões com bancos via Open Finance (Meu Pluggy).")
 app.add_typer(conta_app, name="conta")
 app.add_typer(categoria_app, name="categoria")
 app.add_typer(regra_app, name="regra")
+app.add_typer(pluggy_app, name="pluggy")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -52,6 +54,7 @@ def handle_errors(fn):
             DateError,
             rules.RuleError,
             importing.ImportError_,
+            pluggy.PluggyError,
         ) as exc:
             err_console.print(f"[bold red]✘[/] {exc}")
             raise typer.Exit(1) from None
@@ -78,6 +81,7 @@ def root(ctx: typer.Context) -> None:
     """Sem subcomando, mostra o saldo (a TUI entra aqui no M4)."""
     if ctx.invoked_subcommand is None:
         saldo()
+        _consent_warnings(_conn())
         console.print("\n[dim]Use [bold]ft --help[/] para ver os comandos.[/]")
 
 
@@ -156,6 +160,17 @@ def conta_ls(
         )
         table.add_row(str(a.id), a.name, a.kind_label, a.institution or "", card, mark)
     console.print(table)
+
+
+@conta_app.command("renomear")
+@handle_errors
+def conta_renomear(
+    conta: Annotated[str, typer.Argument(help="Nome ou id atual.")],
+    novo_nome: Annotated[str, typer.Argument(help="Novo nome.")],
+) -> None:
+    """Renomeia uma conta."""
+    account = ledger.rename_account(_conn(), conta, novo_nome)
+    console.print(f"[green]✔[/] conta {account.id} agora se chama [bold]{account.name}[/]")
 
 
 @conta_app.command("padrao")
@@ -519,6 +534,180 @@ def regra_aplicar(
     """Aplica as regras aos lançamentos (nunca altera categorias escolhidas à mão)."""
     changed = rules.apply_rules(_conn(), only_uncategorized=not todas)
     console.print(f"[green]✔[/] {changed} lançamento(s) recategorizado(s)")
+
+
+# --------------------------------------------------------------------------- Pluggy
+
+
+def _consent_warnings(conn: sqlite3.Connection) -> None:
+    for row in pluggy.list_items(conn):
+        if not row["consent_expires_at"]:
+            continue
+        from .pluggy.mapping import local_date
+
+        days = (local_date(row["consent_expires_at"]) - date.today()).days
+        label = row["label"] or row["item_id"][:8]
+        if days < 0:
+            err_console.print(
+                f"[red]✘[/] consentimento de {label} expirou: reconecte em meu.pluggy.ai"
+            )
+        elif days <= pluggy.sync.CONSENT_WARNING_DAYS:
+            err_console.print(
+                f"[yellow]⚠[/] consentimento de {label} expira em {days} dia(s): "
+                "renove em meu.pluggy.ai"
+            )
+
+
+@pluggy_app.command("adicionar")
+@handle_errors
+def pluggy_adicionar(
+    item_id: Annotated[str, typer.Argument(help="Item ID (UUID) da conexão MeuPluggy.")],
+    nome: Annotated[str | None, typer.Option("--nome", "-n", help="Apelido, ex.: Nubank.")] = None,
+) -> None:
+    """Cadastra uma conexão (item) do Meu Pluggy para o ft sync."""
+    pluggy.add_item(_conn(), item_id, nome)
+    console.print(f"[green]✔[/] conexão {nome or item_id} cadastrada. Rode [bold]ft sync[/].")
+
+
+@pluggy_app.command("ls")
+@handle_errors
+def pluggy_ls() -> None:
+    """Lista as conexões e o estado da última sincronização."""
+    conn = _conn()
+    rows = pluggy.list_items(conn)
+    if not rows:
+        console.print("[dim]nenhuma conexão; use ft pluggy adicionar ITEM_ID --nome Nubank[/]")
+        return
+    table = Table(box=None, header_style="bold")
+    for col in ("conexão", "status", "último sync", "consentimento até", "contas"):
+        table.add_column(col)
+    for r in rows:
+        accounts = conn.execute(
+            "SELECT name FROM accounts WHERE pluggy_item_id = ?", (r["item_id"],)
+        ).fetchall()
+        status = r["status"] or "—"
+        if r["last_sync_error"]:
+            status = f"[red]erro[/] {r['last_sync_error'][:40]}"
+        table.add_row(
+            r["label"] or r["item_id"],
+            status,
+            (r["last_sync_at"] or "nunca")[:16].replace("T", " "),
+            format_date(r["consent_expires_at"][:10]) if r["consent_expires_at"] else "—",
+            ", ".join(a["name"] for a in accounts) or "—",
+        )
+    console.print(table)
+
+
+@pluggy_app.command("rm")
+@handle_errors
+def pluggy_rm(item_id: str) -> None:
+    """Remove uma conexão (as contas e lançamentos já importados ficam)."""
+    from .pluggy.sync import remove_item
+
+    remove_item(_conn(), item_id)
+    console.print(f"[green]✔[/] conexão {item_id} removida")
+
+
+@app.command()
+@handle_errors
+def sync(
+    dias: Annotated[
+        int | None,
+        typer.Option("--dias", help="Janela em dias (padrão: 365 no 1º sync, depois incremental)."),
+    ] = None,
+) -> None:
+    """Sincroniza as contas conectadas via Pluggy (Nubank etc.)."""
+    conn = _conn()
+    with (
+        console.status("[bold]⛏  minerando os dados do banco...[/]"),
+        pluggy.PluggyClient.from_credentials() as client,
+    ):
+        report = pluggy.sync_all(conn, client, days=dias)
+    for item in report.items:
+        title = item.label or item.item_id[:8]
+        if item.error:
+            err_console.print(f"[red]✘[/] {title}: {item.error}")
+            continue
+        since = format_date(item.date_from) if item.date_from else "?"
+        console.print(f"[green]✔[/] [bold]{title}[/] [dim](desde {since})[/]")
+        for a in item.accounts:
+            created = " [cyan]nova conta[/]" if a.created else ""
+            parts = [f"{a.inserted} novo(s)", f"{a.updated} atualizado(s)"]
+            if a.removed_pending:
+                parts.append(f"{a.removed_pending} pendente(s) substituído(s)")
+            if a.bills:
+                parts.append(f"{a.bills} fatura(s)")
+            console.print(f"  {a.name} ({a.kind}){created}: " + ", ".join(parts))
+            if a.uncategorized:
+                console.print(
+                    f'    [dim]{a.uncategorized} sem categoria → ft ls -s -a "{a.name}"[/]'
+                )
+            diff = a.balance_diff_cents
+            if diff:
+                console.print(
+                    f"    [yellow]⚠[/] saldo do banco {format_brl(a.bank_balance_cents)} ≠ "
+                    f"app {format_brl(a.app_balance_cents)} "
+                    f"(diferença {format_brl(diff, signed=True)})"
+                )
+            if a.invested_cents:
+                console.print(
+                    f"    [dim]caixinhas/aplicação automática: {format_brl(a.invested_cents)}[/]"
+                )
+    _consent_warnings(conn)
+    if not report.ok:
+        raise typer.Exit(1)
+
+
+@app.command()
+@handle_errors
+def faturas(
+    conta: Annotated[str | None, typer.Option("--conta", "-a", help="Cartão.")] = None,
+    n: Annotated[int, typer.Option("-n", help="Quantas faturas fechadas mostrar.")] = 6,
+) -> None:
+    """Fatura aberta (compras pendentes) e últimas faturas fechadas dos cartões."""
+    conn = _conn()
+    cards = (
+        [ledger.find_account(conn, conta)]
+        if conta
+        else [a for a in ledger.list_accounts(conn) if a.kind == "credit_card"]
+    )
+    if not cards:
+        console.print("[dim]nenhum cartão cadastrado[/]")
+        return
+    for card in cards:
+        pending = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(amount_cents), 0) FROM transactions "
+            "WHERE account_id = ? AND status = 'pending'",
+            (card.id,),
+        ).fetchone()
+        days = (
+            f" · fecha dia {card.closing_day}, vence dia {card.due_day}" if card.closing_day else ""
+        )
+        console.print(f"[bold]{card.name}[/]{days}")
+        console.print(
+            f"  fatura aberta: [bold]{format_brl(-pending[1])}[/] "
+            f"[dim]({pending[0]} compra(s) pendente(s))[/]"
+        )
+        bills = conn.execute(
+            "SELECT * FROM card_bills WHERE account_id = ? ORDER BY due_date DESC LIMIT ?",
+            (card.id, n),
+        ).fetchall()
+        if bills:
+            table = Table(box=None, header_style="bold")
+            for col in ("vencimento", "fechamento", "total", "encargos", "pago"):
+                table.add_column(
+                    col, justify="right" if col in ("total", "encargos", "pago") else "left"
+                )
+            for b in bills:
+                charges = format_brl(b["charges_cents"]) if b["charges_cents"] else "[dim]—[/]"
+                table.add_row(
+                    format_date(b["due_date"]),
+                    format_date(b["closing_date"]),
+                    format_brl(b["total_cents"]),
+                    charges,
+                    format_brl(b["paid_cents"]),
+                )
+            console.print(table)
 
 
 def main() -> None:
