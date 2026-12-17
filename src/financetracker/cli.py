@@ -1256,7 +1256,7 @@ def orcamento_limite(
     valor: Annotated[str | None, typer.Argument(help="Limite total de gasto por mês.")] = None,
     remover: Annotated[bool, typer.Option("--remover", help="Tira o limite.")] = False,
 ) -> None:
-    """Limite de gasto por ciclo da fatura (fechamento a fechamento), com todas as despesas."""
+    """Limite por ciclo da fatura: compras no cartão + gastos recorrentes (reservados)."""
     conn = _conn()
     if remover:
         budget.set_limit(conn, None)
@@ -1278,6 +1278,11 @@ def orcamento_limite(
             if lim.remaining_cents >= 0
             else f"[red]passou {format_brl(-lim.remaining_cents)}[/]"
         )
+    )
+    console.print(
+        f"  [dim]cartão {format_brl(lim.card_cents)} · recorrentes pagas fora do cartão "
+        f"{format_brl(lim.recurring_paid_cents)} · a vencer no ciclo "
+        f"{format_brl(lim.recurring_reserved_cents)}[/]"
     )
 
 

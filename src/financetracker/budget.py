@@ -182,8 +182,14 @@ class MonthlyLimit:
     start: date  # início do ciclo (dia do fechamento da fatura, ou dia 1)
     end: date  # fim do ciclo, exclusivo (próximo fechamento, ou dia 1 do mês seguinte)
     limit_cents: int
-    spent_cents: int  # todas as despesas do ciclo (cartão e contas), sem transferências
+    card_cents: int  # compras no cartão no ciclo (inclui recorrências cobradas no cartão)
+    recurring_paid_cents: int  # recorrências pagas fora do cartão no ciclo
+    recurring_reserved_cents: int  # recorrências que ainda vencem no ciclo (já reservadas)
     card_name: str | None = None  # cartão cujo fechamento define o ciclo
+
+    @property
+    def spent_cents(self) -> int:
+        return self.card_cents + self.recurring_paid_cents + self.recurring_reserved_cents
 
     @property
     def last_day(self) -> date:
@@ -224,11 +230,46 @@ def limit_cycle(conn: sqlite3.Connection, today: date) -> tuple[date, date, str 
     return add_months(closing, -1, day=card["closing_day"]), closing, card["name"]
 
 
+def _expense_sum(conn: sqlite3.Connection, start: date, end: date, where: str) -> int:
+    """Despesas líquidas (estornos abatem) em [start, end), sem transferências."""
+    r = conn.execute(
+        f"""SELECT COALESCE(SUM(-t.amount_cents), 0)
+            FROM transactions t JOIN accounts a ON a.id = t.account_id
+            LEFT JOIN categories c ON c.id = t.category_id
+            WHERE t.date >= ? AND t.date < ? AND t.status IN ('posted', 'pending')
+              AND t.transfer_id IS NULL
+              AND COALESCE(c.kind, CASE WHEN t.amount_cents > 0 THEN 'income' ELSE 'expense' END)
+                  = 'expense'
+              AND {where}""",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()
+    return max(0, r[0])
+
+
 def monthly_limit(conn: sqlite3.Connection, today: date | None = None) -> MonthlyLimit | None:
-    """Gasto do ciclo da fatura atual contra o limite (compra no dia do fechamento já é do
-    ciclo novo, como na fatura)."""
+    """Limite do ciclo da fatura: compras no cartão + recorrências de gasto do ciclo.
+
+    Pix avulsos e débitos da conta não entram. Recorrências que vencem no ciclo contam desde
+    o início (reservadas); quando o pagamento chega, troca a reserva pelo valor real. A que é
+    cobrada no cartão conta uma vez só, como compra."""
+    from . import recurrences
+
     limit = get_limit(conn)
     if limit is None:
         return None
     start, end, card = limit_cycle(conn, today or date.today())
-    return MonthlyLimit(start, end, limit, summary_range(conn, start, end).expense_cents, card)
+    card_cents = _expense_sum(conn, start, end, "a.kind = 'credit_card'")
+    paid = _expense_sum(conn, start, end, "a.kind <> 'credit_card' AND t.recurrence_id IS NOT NULL")
+    reserved = 0
+    for rec in recurrences.list_all(conn):
+        if rec.amount_cents >= 0:
+            continue
+        due = len(recurrences.occurrences(rec, start, end - timedelta(days=1)))
+        if not due:
+            continue
+        matched = conn.execute(
+            "SELECT COUNT(*) FROM transactions WHERE recurrence_id = ? AND date >= ? AND date < ?",
+            (rec.id, start.isoformat(), end.isoformat()),
+        ).fetchone()[0]
+        reserved += max(0, due - matched) * -rec.amount_cents
+    return MonthlyLimit(start, end, limit, card_cents, paid, reserved, card)

@@ -165,7 +165,9 @@ def test_tui_side_panel_limit(db_file):
 
     _seed(db_file)
     conn = connect(db_file)
-    budget.set_limit(conn, 5000)  # R$ 50: gasto de 57,90 passa do limite
+    budget.set_limit(
+        conn, 1000
+    )  # R$ 10: a compra de 12,00 no cartão passa; o iFood da conta não conta
     conn.close()
 
     async def scenario():
@@ -173,7 +175,8 @@ def test_tui_side_panel_limit(db_file):
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.pause()
             panel = str(app.query_one("#balances").render()).replace("\xa0", " ")
-            assert "R$ 57,90 de R$ 50,00" in panel and "passou" in panel and "116%" in panel
+            assert "R$ 12,00 de R$ 10,00" in panel and "passou" in panel and "120%" in panel
+            assert "recorrentes" in panel
             first = date.today().replace(day=1).strftime("%d/%m")
             assert f"Limite {first}" in panel  # sem fechamento no cartão: mês do calendário
             assert app.query_one(Mascot).mood is Mood.WORRIED
