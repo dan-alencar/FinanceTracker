@@ -123,7 +123,7 @@ ft investimento ls
 ft projecao --dias 60             # saldo previsto: recebimentos, fixos, faturas e variáveis
 ft projecao --sem-variaveis       # só o que é certo (sem estimar o dia a dia)
 ft fatura                         # fatura atual → prevista → saldo antes e depois de pagar
-ft orcamento limite 3000          # limite do ciclo da fatura: cartão + recorrentes
+ft orcamento limite 3000          # limite do ciclo: fatura sem recorrentes + recorrentes + previsão
 ```
 
 ### Regras de categorização

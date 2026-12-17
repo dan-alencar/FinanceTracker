@@ -32,7 +32,17 @@ from textual.widgets import (
 )
 from textual.widgets.option_list import Option
 
-from . import budget, config, goals, installments, ledger, projection, recurrences, rules
+from . import (
+    budget,
+    config,
+    goals,
+    installments,
+    ledger,
+    projection,
+    recurrences,
+    rules,
+    spending,
+)
 from .backup import open_db
 from .db import connect
 from .mascot import COLORS, SPRITES, Mood, mood_for, snapshot
@@ -310,7 +320,7 @@ class FinanceApp(App):
             row("próximas faturas", 0, money=Text(format_brl(o.future_cents), "dim"))
 
         text.append("\n")
-        lim = budget.monthly_limit(self.conn)
+        lim = spending.compute(self.conn)
         if lim is None:
             text.append("Limite do mês\n", style="bold")
             text.append(_sep("defina: ft orcamento limite 3000"), style="dim")
@@ -327,13 +337,26 @@ class FinanceApp(App):
             text.append(
                 _sep(f"{format_brl(lim.spent_cents)} de {format_brl(lim.limit_cents)}") + "\n"
             )
-            row("  fatura atual", 0, style="dim", money=Text(format_brl(lim.card_cents), "dim"))
-            fixed = lim.recurring_paid_cents + lim.recurring_reserved_cents
-            row("  recorrentes", 0, style="dim", money=Text(format_brl(fixed), "dim"))
+            row(
+                "  fatura s/ recorr.", 0, style="dim", money=Text(format_brl(lim.bill_cents), "dim")
+            )
+            row(
+                "  recorrentes",
+                0,
+                style="dim",
+                money=Text(format_brl(lim.recurring_cents), "dim"),
+            )
             if lim.remaining_cents >= 0:
                 row("resta", lim.remaining_cents)
             else:
                 row("passou", lim.remaining_cents, style="bold red")
+            if lim.forecast_cents:
+                row(
+                    f"previsto em {lim.last_day.strftime('%d/%m')}",
+                    0,
+                    style="cyan",
+                    money=Text(f"≈{format_brl(lim.projected_cents)}", "cyan"),
+                )
         self.query_one("#balances", Static).update(text)
 
     def _render_bills(self) -> None:

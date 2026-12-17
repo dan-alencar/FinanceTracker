@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 
-from . import installments, ledger
+from . import ledger
 from .dates import add_months
 
 
@@ -177,33 +177,6 @@ def history(
 LIMIT_KEY = "limite_mensal"
 
 
-@dataclass(frozen=True)
-class MonthlyLimit:
-    start: date  # início do ciclo (dia do fechamento da fatura, ou dia 1)
-    end: date  # fim do ciclo, exclusivo (próximo fechamento, ou dia 1 do mês seguinte)
-    limit_cents: int
-    card_cents: int  # fatura atual (aberta), com as recorrências cobradas no cartão
-    recurring_paid_cents: int  # recorrências do ciclo pagas fora do cartão
-    recurring_reserved_cents: int  # recorrências que ainda vencem no ciclo (já reservadas)
-    card_name: str | None = None  # cartão cujo fechamento define o ciclo
-
-    @property
-    def spent_cents(self) -> int:
-        return self.card_cents + self.recurring_paid_cents + self.recurring_reserved_cents
-
-    @property
-    def last_day(self) -> date:
-        return self.end - timedelta(days=1)
-
-    @property
-    def used_pct(self) -> float:
-        return 100 * self.spent_cents / self.limit_cents if self.limit_cents else 0.0
-
-    @property
-    def remaining_cents(self) -> int:
-        return self.limit_cents - self.spent_cents
-
-
 def get_limit(conn: sqlite3.Connection) -> int | None:
     raw = ledger.get_setting(conn, LIMIT_KEY)
     return int(raw) if raw else None
@@ -214,65 +187,3 @@ def set_limit(conn: sqlite3.Connection, cents: int | None) -> None:
     if cents is not None and cents <= 0:
         raise BudgetError("o limite precisa ser maior que zero")
     ledger.set_setting(conn, LIMIT_KEY, str(cents) if cents else "")
-
-
-def limit_cycle(conn: sqlite3.Connection, today: date) -> tuple[date, date, str | None]:
-    """Ciclo do limite: o da fatura aberta do cartão principal (fechamento a fechamento).
-    Sem cartão com dia de fechamento, cai no mês do calendário."""
-    card = conn.execute(
-        "SELECT name, closing_day, due_day FROM accounts WHERE kind = 'credit_card' "
-        "AND archived = 0 AND closing_day IS NOT NULL AND due_day IS NOT NULL ORDER BY id LIMIT 1"
-    ).fetchone()
-    if card is None:
-        start, end = month_bounds(today.strftime("%Y-%m"))
-        return start, end, None
-    closing, _ = installments.bill_dates(card["closing_day"], card["due_day"], today)
-    return add_months(closing, -1, day=card["closing_day"]), closing, card["name"]
-
-
-def monthly_limit(conn: sqlite3.Connection, today: date | None = None) -> MonthlyLimit | None:
-    """Limite do ciclo da fatura: fatura atual do cartão + recorrências pagas fora dele.
-
-    A parte do cartão é exatamente a fatura aberta (o mesmo valor do painel e de `ft fatura`),
-    incluindo as recorrências cobradas no cartão. As demais recorrências de gasto que vencem
-    no ciclo contam pelo valor pago (pagamento até alguns dias antes vale) ou, se ainda não
-    foram pagas, pelo valor previsto (reservado). Pix avulsos e débitos não entram."""
-    from . import projection, recurrences
-
-    limit = get_limit(conn)
-    if limit is None:
-        return None
-    today = today or date.today()
-    start, end, card = limit_cycle(conn, today)
-    kinds = {r[0]: r[1] for r in conn.execute("SELECT id, kind FROM accounts")}
-    card_cents = sum(
-        projection.card_overview(conn, a, today=today).current_cents
-        for a in ledger.list_accounts(conn)
-        if a.kind == "credit_card"
-    )
-    paid = reserved = 0
-    for rec in recurrences.list_all(conn):
-        if rec.amount_cents >= 0 or kinds.get(rec.account_id) == "credit_card":
-            continue
-        window = timedelta(days=recurrences.MATCH_WINDOW_DAYS[rec.frequency])
-        txs = [
-            (date.fromisoformat(r[0]), r[1], kinds.get(r[2]))
-            for r in conn.execute(
-                "SELECT date, amount_cents, account_id FROM transactions "
-                "WHERE recurrence_id = ? AND status IN ('posted', 'pending')",
-                (rec.id,),
-            )
-        ]
-        used: set[int] = set()
-        for occ in recurrences.occurrences(rec, start, end - timedelta(days=1)):
-            near = [
-                k for k, (d, _, _) in enumerate(txs) if k not in used and abs(d - occ) <= window
-            ]
-            if near:
-                k = min(near, key=lambda k: abs(txs[k][0] - occ))
-                used.add(k)
-                if txs[k][2] != "credit_card":  # pago no cartão já está na fatura
-                    paid += -txs[k][1]
-            else:
-                reserved += -rec.amount_cents
-    return MonthlyLimit(start, end, limit, card_cents, paid, reserved, card)
