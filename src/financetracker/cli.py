@@ -1359,13 +1359,16 @@ def _print_limit(lim: spending.CycleLimit) -> None:
     table.add_column(justify="left")
     table.add_column(justify="right")
     table.add_column(justify="left")
-    table.add_row("  fatura atual sem recorrentes", format_brl(lim.bill_cents), "")
+    open_card = sum(r.cents for r in lim.recurring if r.on_card and not r.paid)
     table.add_row(
-        "  recorrentes do ciclo",
-        format_brl(lim.recurring_cents),
-        f"[dim]cartão {format_brl(lim.recurring_card_cents)} · "
-        f"transferências {format_brl(lim.recurring_direct_cents)} · "
-        f"a pagar {format_brl(lim.recurring_open_cents)}[/]",
+        "  fatura atual (cartão)",
+        format_brl(lim.card_bill_cents),
+        f"[dim]inclui recorrentes do cartão; a cobrar {format_brl(open_card)}[/]",
+    )
+    table.add_row(
+        "  recorrentes por transferência a pagar",
+        format_brl(lim.direct_open_cents),
+        f"[dim]já pagos {format_brl(lim.direct_paid_cents)} (fora do limite)[/]",
     )
     for r in lim.recurring:
         where = "cartão" if r.on_card else "transf."

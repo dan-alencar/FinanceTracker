@@ -338,21 +338,17 @@ class FinanceApp(App):
                 _sep(f"{format_brl(lim.spent_cents)} de {format_brl(lim.limit_cents)}") + "\n"
             )
             row(
-                "  fatura s/ recorr.", 0, style="dim", money=Text(format_brl(lim.bill_cents), "dim")
-            )
-            row(
-                "  recorrentes",
+                "  fatura atual",
                 0,
                 style="dim",
-                money=Text(format_brl(lim.recurring_cents), "dim"),
+                money=Text(format_brl(lim.card_bill_cents), "dim"),
             )
-            if lim.recurring_open_cents:
-                row(
-                    "    a pagar",
-                    0,
-                    style="dim",
-                    money=Text(format_brl(lim.recurring_open_cents), "yellow"),
-                )
+            row(
+                "  a pagar (transf.)",
+                0,
+                style="dim",
+                money=Text(format_brl(lim.direct_open_cents), "yellow"),
+            )
             if lim.remaining_cents >= 0:
                 row("resta", lim.remaining_cents)
             else:

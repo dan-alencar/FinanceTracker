@@ -87,7 +87,10 @@ def test_limit_is_bill_without_recurring_plus_cyclic_recurrences(conn, accs):
     assert lim.bill_cents == 20000 + 3000 - 1000 + 12000  # sem a Netflix
     assert lim.recurring_card_cents == 5590 + 9698
     assert lim.recurring_direct_cents == 61588 + 80000
-    assert lim.spent_cents == lim.bill_cents + lim.recurring_cents
+    # barra: fatura inteira (com recorrentes do cartão) + transferências ainda a pagar
+    assert lim.card_bill_cents == lim.bill_cents + 5590 + 9698
+    assert (lim.direct_paid_cents, lim.direct_open_cents) == (61588, 80000)  # Unimed paga
+    assert lim.spent_cents == lim.card_bill_cents + 80000
     assert lim.recurring[0].description == "Psicóloga"
 
 
