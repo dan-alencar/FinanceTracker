@@ -331,3 +331,52 @@ def test_cli_m5(db_file):
     assert "nenhuma parcela" in run(["parcelas"]).text
     assert "nenhum padrão" in run(["recorrente", "sugerir"]).text
     assert run(["recorrente", "rm", "1"]).exit_code == 0
+
+
+def _netflix_history(conn, card):
+    for m in range(7, 13):
+        add(conn, card, date(2026, m, 8), -5590, "Netflix.com")
+
+
+def test_new_suggestions_announced_once_and_ignore(conn, accounts):
+    _, card, _ = accounts
+    _netflix_history(conn, card)
+    fresh = recurrences.new_suggestions(conn, today=TODAY)
+    assert [s.pattern for s in fresh] == ["netflix.com"]
+    recurrences.mark_announced(conn, fresh)
+    assert recurrences.new_suggestions(conn, today=TODAY) == []  # não repete
+    assert len(recurrences.suggest(conn, today=TODAY)) == 1  # mas continua sugerida
+    recurrences.ignore(conn, fresh)
+    assert recurrences.suggest(conn, today=TODAY) == []
+    assert recurrences.clear_ignored(conn) == 1
+    assert len(recurrences.suggest(conn, today=TODAY)) == 1
+    # um padrão diferente na mesma conta é novo
+    for m in range(7, 13):
+        add(conn, card, date(2026, m, 20), -2990, "Spotify")
+    assert [s.pattern for s in recurrences.new_suggestions(conn, today=TODAY)] == ["spotify"]
+
+
+def test_cli_announce_and_ignore(db_file):
+    from financetracker import cli
+    from financetracker.backup import open_db
+
+    run(["conta", "criar", "Cartão", "--tipo", "cartao"])
+    conn = open_db(db_file)
+    card = ledger.find_account(conn, "cartao")
+    today = date.today()
+    for k in range(1, 7):  # últimos 6 meses, terminando no mês passado
+        add(conn, card, add_months(today.replace(day=1), -k).replace(day=8), -5590, "Netflix.com")
+    with cli.console.capture() as cap:
+        cli._announce_new_recurrences(conn)
+    assert "1 possível(is) recorrência(s) nova(s): Netflix.com" in cap.get()
+    with cli.console.capture() as cap:
+        cli._announce_new_recurrences(conn)
+    assert cap.get() == ""  # só uma vez
+    r = run(["recorrente", "sugerir", "--ignorar", "1"])
+    assert r.exit_code == 0 and "ignorada" in r.text, r.text
+    assert "nenhum padrão" in run(["recorrente", "sugerir"]).text
+    r = run(["recorrente", "sugerir", "--reexibir"])
+    assert "voltam a aparecer" in r.text and "Netflix.com" in r.text
+    assert run(["recorrente", "sugerir", "--aceitar", "1", "--ignorar", "1"]).exit_code == 1
+    r = run(["recorrente", "sugerir", "--aceitar", "1"])
+    assert r.exit_code == 0 and "Netflix.com" in r.text
