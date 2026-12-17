@@ -142,12 +142,31 @@ def bill_forecasts(
                 b.installments_cents += -f.amount_cents
                 b.installments += 1
         for r in conn.execute(
-            "SELECT date, amount_cents FROM transactions "
+            "SELECT date, amount_cents, transfer_id FROM transactions "
             "WHERE account_id = ? AND status = 'pending'",
             (card["id"],),
         ):
+            if r["amount_cents"] > 0 and _pays_closed_bill(conn, card["id"], r):
+                continue  # pagamento da fatura já fechada, ainda pendente: não é crédito
             b = bucket(card, date.fromisoformat(r["date"]))
             if b:
                 b.pending_cents += -r["amount_cents"]
                 b.pending += 1
     return sorted(forecasts.values(), key=lambda b: (b.due_date, b.account_id))
+
+
+def _pays_closed_bill(conn: sqlite3.Connection, card_id: int, tx: sqlite3.Row) -> bool:
+    """Um pagamento pendente pertence a uma fatura já fechada se caiu entre o fechamento e
+    alguns dias após o vencimento de uma fatura que o banco já dá como paga, ou se tem o
+    valor exato de uma fatura fechada nesse intervalo."""
+    if not tx["transfer_id"]:
+        return False
+    return (
+        conn.execute(
+            """SELECT 1 FROM card_bills WHERE account_id = ?
+               AND ? BETWEEN closing_date AND date(due_date, '+5 days')
+               AND (paid_cents >= total_cents OR total_cents = ?)""",
+            (card_id, tx["date"], tx["amount_cents"]),
+        ).fetchone()
+        is not None
+    )
