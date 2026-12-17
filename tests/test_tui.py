@@ -178,7 +178,7 @@ def test_tui_side_panel_limit(db_file):
             await pilot.pause()
             panel = str(app.query_one("#balances").render()).replace("\xa0", " ")
             assert "R$ 12,00 de R$ 10,00" in panel and "passou" in panel and "120%" in panel
-            assert "recorrentes" in panel
+            assert "a pagar (transf.)" in panel
             assert " a " in panel.split("Limite ")[1].splitlines()[0]  # ciclo da fatura
             assert app.query_one(Mascot).mood is Mood.WORRIED
 

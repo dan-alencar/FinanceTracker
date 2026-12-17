@@ -3,9 +3,9 @@
 O ciclo vai de um fechamento do cartão principal ao seguinte (compra no dia do fechamento já
 é do ciclo novo). O limite compara com o valor definido em `ft orcamento limite`:
 
-- a fatura atual SEM os recorrentes: compras avulsas e parcelas;
-- os recorrentes, cada um uma vez por ciclo pelo valor cadastrado, como um desconto fixo da
-  fatura, não importa o dia em que caem nem se já foram pagos (no cartão ou por transferência).
+- a fatura atual inteira: compras, parcelas e os recorrentes do cartão (o que ainda não foi
+  cobrado entra pelo valor cadastrado);
+- os recorrentes pagos por transferência que ainda faltam pagar no ciclo. Os já pagos saem.
 
 Movimentações avulsas da conta (Pix, entradas e saídas) ficam fora. Os gastos esporádicos do
 cartão (alimentação, lazer...) ganham uma previsão por categoria até o fechamento, só como
@@ -77,9 +77,24 @@ class CycleLimit:
         return sum(r.cents for r in self.recurring if not r.paid)
 
     @property
+    def card_bill_cents(self) -> int:
+        """Fatura atual inteira: compras + recorrentes do cartão (cobrados ou a cobrar)."""
+        return self.bill_cents + self.recurring_card_cents
+
+    @property
+    def direct_open_cents(self) -> int:
+        """Recorrentes por transferência ainda não pagos no ciclo."""
+        return sum(r.cents for r in self.recurring if not r.on_card and not r.paid)
+
+    @property
+    def direct_paid_cents(self) -> int:
+        return sum(r.cents for r in self.recurring if not r.on_card and r.paid)
+
+    @property
     def spent_cents(self) -> int:
-        """O que a barra mede: fatura sem recorrentes + recorrentes do ciclo."""
-        return self.bill_cents + self.recurring_cents
+        """O que a barra mede: fatura atual + recorrentes por transferência ainda a pagar.
+        Os já pagos por Pix saem do limite, como os demais Pix."""
+        return self.card_bill_cents + self.direct_open_cents
 
     @property
     def used_pct(self) -> float:

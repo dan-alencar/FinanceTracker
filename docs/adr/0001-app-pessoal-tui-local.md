@@ -321,8 +321,9 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   `settings`.
   - **Ciclo:** o da fatura aberta do cartão principal, de um fechamento ao outro; a compra no dia
     do fechamento já é do ciclo novo. Sem cartão com fechamento, vale o mês do calendário.
-  - **O que a barra mede:** a fatura atual sem os recorrentes (compras avulsas e parcelas) mais
-    os recorrentes do ciclo.
+  - **O que a barra mede:** a fatura atual inteira (compras, parcelas e recorrentes do cartão; o
+    que ainda não foi cobrado entra pelo valor cadastrado) mais os recorrentes pagos por
+    transferência que ainda faltam pagar no ciclo. Os já pagos por Pix saem, como qualquer Pix.
   - **Recorrentes cíclicos:** cada recorrente de gasto (no cartão ou por transferência) entra uma
     vez por ciclo pelo valor cadastrado, como um desconto automático da fatura. Não importa o dia
     em que cai nem se já foi pago; a cobrança ligada a ele sai da parte "fatura" para não contar
