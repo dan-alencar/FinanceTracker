@@ -95,6 +95,7 @@ ft faturas                                       # inclui as próximas faturas p
 ft recorrente sugerir                            # padrões mensais encontrados no histórico
 ft recorrente sugerir --aceitar 1,3
 ft recorrente sugerir --ignorar 4                # não é recorrente: não sugerir mais
+ft recorrente editar 6 -p unimed -v 615,88       # ajusta padrão/valor/conta e religa
 ft recorrente criar Aluguel 1500 --dia 5 -c moradia --padrao imobiliaria
 ft recorrente ls                                 # último pagamento, próximo vencimento, atrasos
 ```

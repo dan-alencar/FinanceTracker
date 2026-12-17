@@ -327,7 +327,7 @@ class FinanceApp(App):
             text.append(
                 _sep(f"{format_brl(lim.spent_cents)} de {format_brl(lim.limit_cents)}") + "\n"
             )
-            row("  cartão", 0, style="dim", money=Text(format_brl(lim.card_cents), "dim"))
+            row("  fatura atual", 0, style="dim", money=Text(format_brl(lim.card_cents), "dim"))
             fixed = lim.recurring_paid_cents + lim.recurring_reserved_cents
             row("  recorrentes", 0, style="dim", money=Text(format_brl(fixed), "dim"))
             if lim.remaining_cents >= 0:
