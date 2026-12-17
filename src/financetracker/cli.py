@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import sqlite3
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -78,11 +79,27 @@ def _money(cents: int, *, signed: bool = False) -> str:
 
 @app.callback(invoke_without_command=True)
 def root(ctx: typer.Context) -> None:
-    """Sem subcomando, mostra o saldo (a TUI entra aqui no M4)."""
+    """Sem subcomando: abre a interface (TUI) no terminal; fora de um terminal, mostra o saldo."""
     if ctx.invoked_subcommand is None:
+        if sys.stdout.isatty() and sys.stdin.isatty():
+            tui(sem_sync=False)
+            return
         saldo()
         _consent_warnings(_conn())
         console.print("\n[dim]Use [bold]ft --help[/] para ver os comandos.[/]")
+
+
+@app.command()
+@handle_errors
+def tui(
+    sem_sync: Annotated[
+        bool, typer.Option("--sem-sync", help="Não sincroniza com o banco ao abrir.")
+    ] = False,
+) -> None:
+    """Abre a interface interativa (também abre com `ft` sem argumentos)."""
+    from .tui import run
+
+    run(db_path(), auto_sync=not sem_sync)
 
 
 @app.command()

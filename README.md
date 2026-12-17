@@ -6,7 +6,7 @@ sincronização com o Nubank e o BB via Open Finance (Meu Pluggy) nos próximos 
 As decisões de arquitetura e o roadmap estão em
 [`docs/adr/0001-app-pessoal-tui-local.md`](docs/adr/0001-app-pessoal-tui-local.md).
 
-> Estado atual: **M3**: núcleo, CLI, importação de extratos, regras e sincronização com a Pluggy. A TUI com o mascote vem no M4.
+> Estado atual: **M4**: CLI, importação de extratos, regras, sincronização com a Pluggy e a TUI com o anão.
 
 ## Instalação
 
@@ -53,6 +53,17 @@ ft importar planilha.csv -a BB --simular             # CSV genérico; só mostra
 Reimportar o mesmo arquivo, ou um período que se sobrepõe, não duplica nada. A deduplicação
 usa o id do banco (FITID, Identificador) ou, quando o arquivo não tem id, uma impressão
 digital de data + valor + descrição. Linhas de saldo são ignoradas.
+
+### Interface (TUI)
+
+```bash
+ft            # abre a TUI no terminal (sincroniza se o último sync tiver mais de 6 h)
+ft tui --sem-sync
+```
+
+Atalhos: `c` categorizar · `r` regra a partir do lançamento · `s` sincronizar · `/` filtrar ·
+`a` animação · `F5` atualizar · `q` sair. O anão reage ao estado das finanças: contente,
+neutro, preocupado, minerando (durante o sync) ou dormindo (inativo).
 
 ### Sincronizar com o banco (Open Finance via Meu Pluggy)
 
@@ -108,6 +119,8 @@ src/financetracker/
   rules.py      regras de categorização + tradução das categorias da Pluggy
   importing/    leitores OFX/CSV e pipeline (deduplicar → categorizar → gravar)
   pluggy/       cliente da API, conversão (sinal, fuso, moeda) e ft sync
+  tui.py        interface Textual
+  mascot.py     humor e sprites do anão
   cli.py        comandos `ft` (Typer + Rich)
 poc/            prova de conceito do Meu Pluggy (M0)
 tests/

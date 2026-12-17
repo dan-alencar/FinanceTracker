@@ -200,6 +200,23 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
   saldos batendo, 100% das compras efetivadas do cartão ligadas às 12 faturas, fechamento no dia 3 e
   vencimento no dia 10 detectados, segunda execução sem duplicatas.
 
+### Notas de implementação do M4
+- `ft` sem argumentos num terminal abre a TUI (Textual); com a saída redirecionada, mostra o saldo
+  (scripts continuam funcionando). Também abre com `ft tui [--sem-sync]`.
+- A TUI tem um painel lateral (anão e saldos) e três abas: Lançamentos (com filtro), Sem categoria
+  (fila de revisão) e Faturas. Atalhos: `c` categoriza, `r` cria regra a partir do lançamento (e
+  aplica aos sem categoria), `s` sincroniza, `/` filtra, `a` liga ou desliga a animação, `q` sai.
+- **Sincronização ao abrir:** só se o último sync tiver mais de 6 h. Roda numa thread com conexão
+  SQLite própria; a interface continua utilizável.
+- **Mascote** (arte ASCII original, dois quadros por estado), que só reage:
+  - minerando: durante o sync;
+  - dormindo: depois de 2 min sem teclas;
+  - preocupado: conta no vermelho, erro de sync, consentimento a ≤ 15 dias de expirar ou ≥ 20
+    lançamentos sem categoria em 30 dias;
+  - neutro: algum lançamento sem categoria ou nenhum dado;
+  - contente: o resto.
+  - A animação fica desligada com `NO_COLOR` ou `FT_SEM_ANIMACAO`.
+
 ## Roadmap
 
 | Marco | Entrega |
@@ -208,7 +225,7 @@ Ainda em aberto: (5) estabilidade do `id` das pendentes; se o `balance` da corre
 | **M1** ✅ | Reset da `main`; projeto `uv`; núcleo (dinheiro, modelos), SQLite + migrações; CLI `ft add/ls/saldo`; testes |
 | **M2** ✅ | Categorias e regras; importação OFX/CSV com deduplicação |
 | **M3** ✅ | Sincronização com a Pluggy (`ft sync`), `sync_state`, aviso de consentimento |
-| **M4** | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
+| **M4** ✅ | TUI: painel, lançamentos, revisão/categorização; mascote anão animado |
 | **M5** | Cartão: faturas, parcelas, pagamento como transferência; recorrências e conciliação |
 | **M6** | Projeção de fluxo de caixa; orçamento mensal; metas; investimentos |
 | **M7** | Backup rotativo, config, polimento, empacotamento (`uv tool install`) |
