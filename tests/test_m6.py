@@ -270,3 +270,24 @@ def test_cli_m6(db_file):
     assert r.exit_code == 0 and "disponível hoje" in r.text and "sem eventos" in r.text
     assert run(["orcamento", "rm", "mercado"]).exit_code == 0
     assert run(["orcamento", "definir", "salário", "10"]).exit_code == 1
+
+
+def test_pending_payment_of_closed_bill_is_not_credit(conn, accs):
+    """Caso real do Nubank: a fatura fechou em 03/12, foi paga em 06/12 e o 'Pagamento
+    recebido' ainda aparece pendente no cartão. Não pode virar crédito na fatura aberta."""
+    chk, card, _ = accs
+    ledger.set_default_account(conn, "nubank")
+    conn.execute(
+        "INSERT INTO card_bills (account_id, external_id, closing_date, due_date, total_cents, "
+        "minimum_cents, charges_cents, paid_cents) VALUES (?, 'b', '2026-12-03', '2026-12-10', "
+        "80000, 0, 0, 80000)",
+        (card.id,),
+    )
+    pay_out = add(conn, chk, date(2026, 12, 6), -80000, "Pagamento de fatura")
+    pay_in = add(conn, card, date(2026, 12, 6), 80000, "Pagamento recebido", status="pending")
+    transfers.link(conn, pay_out.id, pay_in.id)
+    add(conn, card, date(2026, 12, 12), -20000, "Compra", status="pending")
+    p = projection.project(conn, days=40, today=TODAY)
+    assert [(e.date, e.amount_cents) for e in p.events if e.kind == "fatura"] == [
+        (date(2027, 1, 10), -20000)
+    ]
