@@ -295,6 +295,8 @@ class FinanceApp(App):
         if not cards:
             text.append("Nenhum cartão cadastrado.", style="dim")
         for card in cards:
+            self._render_outlook(text, card)
+        for card in cards:
             pending = self.conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(amount_cents), 0) FROM transactions "
                 "WHERE account_id = ? AND status = 'pending'",
@@ -328,6 +330,47 @@ class FinanceApp(App):
                     )
             text.append("\n")
         self.query_one("#bills", Static).update(text)
+
+    def _render_outlook(self, text: Text, card: ledger.Account) -> None:
+        """Fatura atual → saldo depois de pagar (o mesmo cálculo de `ft fatura`)."""
+        o = projection.bill_outlook(self.conn, card)
+        if o is None:
+            return
+        days = (o.due - date.today()).days
+        text.append(_sep(f"{card.name}: fatura atual"), style="bold")
+        text.append(_sep(f"  vence {o.due.strftime('%d/%m')} (em {days} d)\n"), style="dim")
+
+        def line(label: str, cents: int, *, style: str = "", money_style: str | None = None):
+            text.append(_pad(label, 40), style=style)
+            color = money_style or ("green" if cents > 0 else "red" if cents < 0 else "dim")
+            text.append(_pad(format_brl(cents), 16, right=True) + "\n", style=color)
+
+        line("fatura hoje", o.current_cents, money_style="")
+        if o.estimated_cents:
+            line(
+                "+ gastos estimados até o fechamento",
+                o.estimated_cents,
+                style="dim",
+                money_style="dim",
+            )
+            line("fatura prevista", o.total_cents, style="bold", money_style="bold")
+        line("disponível hoje", o.opening_cents)
+        if o.incomes_cents:
+            line("+ recebimentos até o vencimento", o.incomes_cents)
+        if o.fixed_cents:
+            line("- gastos fixos até o vencimento", -o.fixed_cents)
+        if o.other_bills_cents:
+            line("- outras faturas antes", -o.other_bills_cents)
+        if o.variable_cents:
+            line("- gastos variáveis estimados", -o.variable_cents, style="dim")
+        line("saldo antes de pagar", o.before_cents, style="bold")
+        line("saldo depois de pagar", o.after_cents, style="bold")
+        if o.after_cents < 0:
+            text.append(
+                _sep(f"faltam {format_brl(-o.after_cents)} para pagar a fatura inteira") + "\n",
+                style="bold red",
+            )
+        text.append("\n")
 
     def _render_recurrences(self) -> None:
         text = Text()

@@ -291,3 +291,109 @@ def test_pending_payment_of_closed_bill_is_not_credit(conn, accs):
     assert [(e.date, e.amount_cents) for e in p.events if e.kind == "fatura"] == [
         (date(2027, 1, 10), -20000)
     ]
+
+
+# --------------------------------------------------------------------------- variáveis e fatura
+
+
+def test_variable_monthly_median_and_exclusions(conn, accs):
+    chk, card, inv = accs
+    # set, out, nov: 1000, 3000 (viagem), 1200 -> mediana 1200
+    for month, cents in ((9, 100000), (10, 300000), (11, 120000)):
+        add(conn, card, date(2026, month, 10), -cents, "Mercado", "mercado")
+    # não contam: parcela, recorrência, transferência, receita, mês corrente
+    add(conn, card, date(2026, 11, 2), -99999, "TV 1/10", installment_n=1, installment_total=10)
+    rec = recurrences.create(
+        conn, description="Netflix", amount_cents=-5590, day=8, start=date(2026, 9, 1), account=card
+    )
+    add(conn, card, date(2026, 11, 8), -5590, "Netflix", recurrence_id=rec.id)
+    transfers.transfer(conn, source=chk, target=card, amount_cents=50000, when=date(2026, 11, 10))
+    add(conn, card, date(2026, 12, 1), -77777, "Mês corrente", "lazer")
+    # estorno abate na categoria; sem categoria conta só se for saída
+    add(conn, card, date(2026, 11, 20), 20000, "Estorno mercado", "mercado")
+    add(conn, card, date(2026, 11, 21), -1000, "Sem categoria")
+    add(conn, card, date(2026, 11, 22), 5000, "Crédito sem categoria")
+    assert projection.variable_monthly(conn, card.id, today=TODAY) == 101000  # nov: 1200-200+10
+    assert projection.variable_monthly(conn, inv.id, today=TODAY) == 0
+
+
+def _outlook_fixture(conn, accs):
+    chk, card, _ = accs
+    ledger.set_default_account(conn, "nubank")
+    for month in (9, 10, 11):  # cartão: 900/mês variável; corrente: 304,40/mês
+        add(conn, card, date(2026, month, 15), -90000, "Mercado", "mercado")
+        add(conn, chk, date(2026, month, 15), -30440, "Padaria", "alimentação")
+    add(conn, card, date(2026, 12, 10), -40000, "Compra da fatura aberta", status="pending")
+    recurrences.create(
+        conn,
+        description="Salário",
+        amount_cents=500000,
+        day=5,
+        start=date(2026, 12, 1),
+        account=chk,
+    )
+    add(conn, chk, date(2026, 12, 5), 500000, "Salário")
+    recurrences.create(
+        conn,
+        description="Aluguel",
+        amount_cents=-150000,
+        day=20,
+        start=date(2026, 12, 1),
+        account=chk,
+    )
+    recurrences.match(conn, today=TODAY)
+    return chk, card
+
+
+def test_projection_includes_variable_spending(conn, accs):
+    _, card = _outlook_fixture(conn, accs)
+    certain = projection.project(conn, days=30, today=TODAY, include_variable=False)
+    est = projection.project(conn, days=30, today=TODAY, include_variable=True)
+    assert est.variable_daily_cents == 1000  # 304,40 / 30,44
+    assert est.card_variable_monthly[card.id] == 90000
+    bill_certain = next(e for e in certain.events if e.kind == "fatura")
+    bill_est = next(e for e in est.events if e.kind == "fatura")
+    # fatura de 10/01: aberta até o fechamento em 03/01 (17/12..02/01 = 17 dias de cartão)
+    assert bill_certain.amount_cents == -40000 and bill_certain.estimated_cents == 0
+    assert bill_est.estimated_cents == 17 * round(90000 / 30.44)
+    assert bill_est.amount_cents == -(40000 + bill_est.estimated_cents)
+    # o saldo desce 10,00 por dia a partir de amanhã
+    assert est.balances[1][1] == certain.balances[1][1] - 1000
+    diff = certain.closing_cents - est.closing_cents
+    assert diff == 30 * 1000 + bill_est.estimated_cents
+
+
+def test_bill_outlook(conn, accs):
+    _chk, card = _outlook_fixture(conn, accs)
+    o = projection.bill_outlook(conn, card, today=TODAY, include_variable=False)
+    assert (o.closing, o.due) == (date(2027, 1, 3), date(2027, 1, 10))
+    assert (o.current_cents, o.estimated_cents, o.total_cents) == (40000, 0, 40000)
+    # disponível: 3000 inicial + 5000 salário - 304,40*3 padarias
+    assert o.opening_cents == 300000 + 500000 - 3 * 30440
+    assert o.incomes_cents == 500000  # salário de 05/01
+    assert o.fixed_cents == 150000  # aluguel de 20/12 (o de 20/01 é depois do vencimento)
+    assert o.before_cents == o.opening_cents + 500000 - 150000
+    assert o.after_cents == o.before_cents - 40000
+    est = projection.bill_outlook(conn, card, today=TODAY, include_variable=True)
+    assert est.estimated_cents > 0 and est.variable_cents == 1000 * 24
+    assert est.after_cents == o.after_cents - est.estimated_cents - est.variable_cents
+    no_days = ledger.create_account(conn, "Outro cartão", "credit_card")
+    assert projection.bill_outlook(conn, no_days, today=TODAY) is None
+
+
+def test_cli_fatura(db_file):
+    run(["conta", "criar", "Nubank", "--tipo", "corrente", "--saldo", "1000"])
+    run(["conta", "criar", "Cartão", "--tipo", "cartao"])
+    assert "defina o fechamento" in run(["fatura"]).text
+    from financetracker.backup import open_db
+
+    conn = open_db(db_file)
+    conn.execute("UPDATE accounts SET closing_day = 3, due_day = 10 WHERE kind = 'credit_card'")
+    card = ledger.find_account(conn, "cartao")
+    add(conn, card, date.today(), -150000, "Compra grande", status="pending")
+    r = run(["fatura"])
+    assert r.exit_code == 0, r.text
+    assert "fatura hoje R$ 1.500,00" in r.text and "saldo depois de pagar -R$ 500,00" in r.text
+    assert "faltam R$ 500,00" in r.text and "cadastre o salário" in r.text
+    r = run(["projecao", "--sem-variaveis", "--dias", "45"])
+    assert r.exit_code == 0 and "Fatura Cartão" in r.text
